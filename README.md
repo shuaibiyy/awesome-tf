@@ -316,6 +316,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-openstack](https://github.com/terraform-provider-openstack/terraform-provider-openstack) - Plugin for OpenStack.
 - [terraform-provider-panos](https://github.com/PaloAltoNetworks/terraform-provider-panos) - Provider for [Palo Alto Networks next-generation firewalls](https://www.paloaltonetworks.com/network-security).
 - [terraform-provider-phare](https://github.com/phare/terraform-provider-phare) -  Terraform provider for [Phare](https://phare.io).
+- [terraform-provider-phase](https://github.com/phasehq/terraform-provider-phase) - Provider for [Phase](https://phase.dev/), an open-source secrets manager.
 - [terraform-provider-planetscale](https://github.com/planetscale/terraform-provider-planetscale) -  Terraform provider for [PlanetScale](https://planetscale.com) (Vitess & Postgres).
 - [terraform-provider-pingdom](https://github.com/russellcardullo/terraform-provider-pingdom) - Provider to manage Pingdom resources. :skull:
 - [terraform-provider-qovery](https://github.com/Qovery/terraform-provider-qovery) - Provider for [Qovery](https://www.qovery.com/): manage Kubernetes clusters, environments, applications, databases, Helm charts and Terraform services on AWS, GCP, Azure and Scaleway. Also published in the [OpenTofu registry](https://search.opentofu.org/provider/qovery/qovery).
