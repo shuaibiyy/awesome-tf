@@ -381,6 +381,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [cfnctl](https://github.com/rogerwelin/cfnctl) - Cfnctl brings the Terraform cli experience to AWS Cloudformation.
 - [Checkov](https://github.com/bridgecrewio/checkov/) - Terraform static analysis tool for terraform>=0.12
 - [cloud-audit](https://github.com/gebalamariusz/cloud-audit) - AWS security auditing CLI with remediation engine that generates Terraform code for fixing misconfigurations.
+- [cloud-egress-finops-guard](https://github.com/pjrpjr/cloud-egress-finops-guard) - Zero-dependency CLI & Infracost GitHub Action auditing AWS/GCP Terraform egress taxes and Cloudflare R2 2027 storage pricing with runnable zero-egress HCL patches.
 - [CloudBurn](https://github.com/towardsthecloud/cloudburn) - AWS cost policy checks for Terraform and CloudFormation in CI and live AWS accounts.
 - [Coder](https://coder.com/) - Coder provisions software development environments on your infrastructure via Terraform.
 - [coretech/terrafile](https://github.com/coretech/terrafile) - Systematically manage external modules from Github for use in Terraform (written in Go). :skull:
