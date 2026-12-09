@@ -111,6 +111,7 @@ Mobile, desktop, and PWA apps for learning and working with Terraform on the go.
 - [Terraform Academy — iOS](https://apps.apple.com/us/app/terraform-academy/id6745738634) - Native iOS app for the Terraform Academy interactive learning platform. Hands-on labs, certification prep (HashiCorp, AWS, GCP, Azure, Docker, Kubernetes, GitOps), AI coaching, and progress sync across devices.
 - [Terraform Academy — Android](https://play.google.com/store/apps/details?id=com.terraformacade1.app) - Native Android app for the Terraform Academy learning platform with the same labs, cert prep, and AI coaching as the iOS and web versions.
 - [Terraform Academy — PWA / Web App](https://www.terraformacademy.app/) - Installable Progressive Web App version of Terraform Academy. Works offline, installs to home screen on any platform, and syncs progress with the mobile apps.
+- [OLEG x402 Terraform IaC Security Auditor](https://x402.fored.id/) - Deterministic pay-per-call Terraform/OpenTofu HCL security audit API (`/api/terraform-iac-audit`) & Streamable HTTP MCP server (`https://x402.fored.id/mcp`) for AI agents and CI/CD pipelines.
 
 ## Tutorials and Blog Posts
 
