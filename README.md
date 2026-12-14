@@ -402,6 +402,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [hcledit (minamijoyo)](https://github.com/minamijoyo/hcledit) - A command line editor for HCL.
 - [hclgrep](https://github.com/magodo/hclgrep) - Syntax based grep for HCL(v2).
 - [hq](https://github.com/miller-time/hq) - command-line HCL processor
+- [IaC Diagram Generator](https://iac.tsumiki-labs.com) - Web app that generates AWS architecture diagrams with the official AWS icons from Terraform (HCL) or CloudFormation code. It infers the VPC, Availability Zone, subnet and security group nesting from references such as `vpc_id` and `subnet_id`, and exports PNG and editable SVG. Japanese UI. :heavy_dollar_sign:
 - [iam-policy-json-to-terraform](https://github.com/flosell/iam-policy-json-to-terraform) - Small tool to convert an IAM Policy in JSON format into a Terraform aws_iam_policy_document
 - [Infracost](https://github.com/infracost/infracost) - Cloud cost estimates for Terraform in your CLI and pull requests.
 - [inframap](https://github.com/cycloidio/inframap) - Read your tfstate or HCL to generate a graph specific for each provider, showing only the resources that are most important/relevant.
@@ -467,6 +468,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-iam-policy-validator](https://github.com/awslabs/terraform-iam-policy-validator) - CLI validates AWS IAM Policies in a Terraform template against AWS IAM best practices.
 - [terraform-landscape](https://github.com/coinbase/terraform-landscape) - *(only 0.11 and earlier)* Improve Terraform's plan output to be easier to read and understand.
 - [terraform-operator](https://github.com/GalleyBytes/terraform-operator) - A Kubernetes CRD to handle Terraform operations.
+- [Terraform Parameter Sheet](https://sheet.tsumiki-labs.com) - Web app that turns `.tf` and `.tfvars` files into an Excel parameter sheet (resource list, security group rules, settings per resource type, sensitive values masked), and `terraform show -json` plan output into an Excel change plan (list of changes with deletes and replacements first, before/after diff, rollback steps). AWS and Azure. Japanese UI. :heavy_dollar_sign:
 - [terraform-plan-parser](https://github.com/lifeomic/terraform-plan-parser) - Command line utility and JavaScript API for parsing stdout from `terraform plan` and converting it to JSON. :ghost:
 - [terraform-provisioner](https://github.com/shuaibiyy/terraform-provisioner) - Tool for managing multiple provisions of the same Terraform scripts.
 - [terraform-rake-tasks](https://github.com/gina-alaska/terraform-rake-tasks) - Shared Rake tasks for managing terraform plans.
