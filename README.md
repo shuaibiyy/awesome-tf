@@ -584,6 +584,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [Stack-Lifecycle-Deployment](https://github.com/D10S0VSkY-OSS/Stack-Lifecycle-Deployment) - OpenSource solution that defines and manages the complete lifecycle of resources used and provisioned into a cloud.
 - [Burrito](https://github.com/padok-team/burrito) - TACoS Kubernetes Operator - "ArgoCD for Terraform"
 - [Terrateam](https://terrateam.io) - Open-source alternative to Terraform Cloud/Enterprise, GitOps-first with native GitHub integration and designed for scale, security, and reliability.
+- [Nojam](https://nojam.io) - Self-hosted orchestrator that plans and applies Terraform and OpenTofu changes to HashiCorp Vault and OpenBao from pull requests. Applies only the approved plan, with a short-lived Vault credential for each job, holds destructive Vault changes for a person, and keeps a hash-chained audit log. Closed source; free Community edition. :heavy_dollar_sign:
 
 
 ## Managed Terraform Platforms :heavy_dollar_sign:
