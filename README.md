@@ -372,6 +372,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [atlantis](https://github.com/runatlantis/atlantis) - Unified workflow for collaborating on Terraform through GitHub.
 - [atmos](https://github.com/cloudposse/atmos) - A universal tool that converts deep merged YAML to module inputs.
 - [aws2tf](https://github.com/aws-samples/aws2tf) - automates the importing of existing AWS resources into Terraform and outputs the Terraform HCL code.
+- [aws-cost-lint-mcp](https://github.com/qordjr2037-ctrl/aws-cost-lint-mcp) - Zero-dependency CLI, MCP server, and browser linter auditing AWS Terraform HCL for 12 FinOps cost waste anti-patterns (gp2->gp3, Graviton, NAT Gateway, idle EIPs).
 - [aztfexport](https://github.com/Azure/aztfexport) - A tool to bring existing Azure resources under Terraform's management.
 - [AzureNamer](https://azurenamingconventions.com/) - Generates CAF compliant names for 200+ Azure resource types and exports them as Terraform locals, with live length and character validation.
 - [balcony](https://oguzhan-yilmaz.github.io/balcony/) - CLI tool for easy AWS API reads. Also generates Terraform import-blocks, and actual Terraform Resource code.
