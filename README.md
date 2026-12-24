@@ -584,6 +584,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [Stack-Lifecycle-Deployment](https://github.com/D10S0VSkY-OSS/Stack-Lifecycle-Deployment) - OpenSource solution that defines and manages the complete lifecycle of resources used and provisioned into a cloud.
 - [Burrito](https://github.com/padok-team/burrito) - TACoS Kubernetes Operator - "ArgoCD for Terraform"
 - [Terrateam](https://terrateam.io) - Open-source alternative to Terraform Cloud/Enterprise, GitOps-first with native GitHub integration and designed for scale, security, and reliability.
+- [EnvMap](https://github.com/ammar-hassoun/envmap) - Self-hosted DevOps control plane with a web front end for Terraform or OpenTofu stacks: an editor, plan, apply and destroy runs with their output and change summary kept, a typed name before production applies, and a wizard that turns a Proxmox VE VM or Talos cluster request into plain HCL.
 
 
 ## Managed Terraform Platforms :heavy_dollar_sign:
