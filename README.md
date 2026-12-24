@@ -284,6 +284,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 
 ### Vendor supported providers
 
+- [terraform-provider-alertondown](https://github.com/dubeychandan996/terraform-provider-alertondown) - Provider for [AlertOnDown](https://alertondown.com) global uptime monitoring — manage multi-ASN monitors as code.
 - [terraform-provider-alicloud](https://github.com/aliyun/terraform-provider-alicloud) - Provider for Alibaba Cloud.
 - [terraform-provider-artifactory](https://github.com/jfrog/terraform-provider-artifactory) - Provider for [JFrog Artifactory](https://jfrog.com/artifactory/).
 - [terraform-provider-atlas](https://github.com/ariga/terraform-provider-atlas) - Provider for [Atlas](https://atlasgo.io/).
