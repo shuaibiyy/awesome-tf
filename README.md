@@ -584,6 +584,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [Stack-Lifecycle-Deployment](https://github.com/D10S0VSkY-OSS/Stack-Lifecycle-Deployment) - OpenSource solution that defines and manages the complete lifecycle of resources used and provisioned into a cloud.
 - [Burrito](https://github.com/padok-team/burrito) - TACoS Kubernetes Operator - "ArgoCD for Terraform"
 - [Terrateam](https://terrateam.io) - Open-source alternative to Terraform Cloud/Enterprise, GitOps-first with native GitHub integration and designed for scale, security, and reliability.
+- [Diffplane](https://github.com/diffplane/diffplane) - Self-hosted change approval for OpenTofu and Terraform. Checks each change against OPA, requires two approvers other than the author for the exact commit, applies it in a per-deployment runner on ECS Fargate or EKS, and keeps a signed, tamper-evident audit trail. Also prices plans, checks drift hourly and can store state.
 
 
 ## Managed Terraform Platforms :heavy_dollar_sign:
