@@ -66,8 +66,8 @@ def announce(level, message):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base", help="PR base commit SHA")
-    parser.add_argument("head", help="PR head commit SHA")
+    parser.add_argument("base", help="commit before the change: first parent of the PR merge commit")
+    parser.add_argument("head", help="commit with the change: the PR merge commit")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)

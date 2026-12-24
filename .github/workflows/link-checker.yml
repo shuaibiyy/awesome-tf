@@ -63,8 +63,8 @@ jobs:
       - name: Test added-link validation
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
+      # GITHUB_SHA is the merge commit and its first parent is the base it was built on,
+      # so this checks what merging adds. The event's own base and head commits differ by
+      # more than the PR when a branch is behind: links removed from master look new.
       - name: Check newly introduced README links
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 .github/scripts/check_new_links.py "$BASE_SHA" "$HEAD_SHA"
+        run: python3 .github/scripts/check_new_links.py "$GITHUB_SHA^1" "$GITHUB_SHA"

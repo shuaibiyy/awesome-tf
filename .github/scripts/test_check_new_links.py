@@ -1,5 +1,7 @@
 """Regression tests for URL selection and the failure/manual-review boundary."""
+import contextlib
 import http.server
+import subprocess
 import threading
 import tempfile
 from pathlib import Path
@@ -54,6 +56,45 @@ class EntrypointTests(unittest.TestCase):
 
     def test_new_http_url_is_rejected(self):
         self.assertEqual(self.run_main("- [New](http://new.invalid/tool)\n"), 1)
+
+
+class StaleBranchTests(unittest.TestCase):
+    """A branch opened before master removed a dead link must not be blamed for it."""
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                       check=True, capture_output=True)
+
+    def commit(self, readme):
+        Path("README.md").write_text(readme)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "change")
+
+    def checked(self, base, head):
+        with patch("sys.argv", ["check_new_links.py", base, head]), patch(
+            "check_new_links.announce"
+        ), patch("check_new_links.check_urls", return_value=([], [])) as network:
+            self.assertEqual(main(), 0)
+        return network.call_args.args[0]
+
+    def test_merge_commit_excludes_links_removed_from_master(self):
+        dead = "- [Dead](https://dead.invalid/) - Gone.\n"
+        keep = "".join(f"- [Keep {n}](https://keep.invalid/{n}) - Text.\n" for n in range(8))
+        added = "- [New](https://new.invalid/) - Added by the PR.\n"
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            self.git("init", "-q", "-b", "master")
+            Path("lychee.toml").write_text("")
+            self.commit(dead + keep)
+            self.git("checkout", "-qb", "pr")
+            self.commit(dead + keep + added)
+            self.git("checkout", "-q", "master")
+            self.commit(keep)
+            self.git("checkout", "-q", "--detach")
+            self.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+            self.assertEqual(self.checked("HEAD^1", "HEAD"), ["https://new.invalid/"])
+            # Comparing the branch tips instead reports the link master already removed.
+            self.assertIn("https://dead.invalid/", self.checked("master", "pr"))
 
 
 class ReportTests(unittest.TestCase):
