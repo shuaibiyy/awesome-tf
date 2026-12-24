@@ -24,6 +24,23 @@ def extract_urls(path, config):
     return {url for url in urls if urlsplit(url).scheme in {"http", "https"}}
 
 
+def broken_anchors(path, config):
+    """Return in-page fragments that match no heading in the file."""
+    path = path.resolve()
+    output = path.with_suffix(".anchors.json")
+    result = subprocess.run(
+        ["lychee", "--config", str(config), "--offline", "--include-fragments=anchor-only",
+         "--no-progress", "--format", "json", "--output", str(output), str(path)],
+        check=False,
+    )
+    if result.returncode not in {0, 2}:
+        raise ValueError(f"Lychee failed to check anchors (exit {result.returncode})")
+    page = path.as_uri() + "#"
+    report = json.loads(output.read_text())
+    return {entry["url"].removeprefix(page) for entries in report["error_map"].values()
+            for entry in entries if entry["url"].startswith(page)}
+
+
 def classify(report, returncode, urls):
     """Reject hard failures and incomplete reports; distinguish unverified URLs."""
     if returncode not in {0, 2}:
@@ -80,11 +97,15 @@ def main():
         config.write_bytes(subprocess.check_output(["git", "show", f"{args.base}:lychee.toml"]))
         empty_config = temp / "extract.toml"
         empty_config.write_text("")
+        anchors = sorted(broken_anchors(temp / "head.md", empty_config)
+                         - broken_anchors(temp / "base.md", empty_config))
+        for anchor in anchors:
+            announce("error", f"Internal link has no matching heading: #{anchor}")
         urls = sorted(extract_urls(temp / "head.md", empty_config)
                       - extract_urls(temp / "base.md", empty_config))
         if not urls:
             announce("notice", "No newly introduced README URLs. Human review still applies to new entries and changed descriptions.")
-            return 0
+            return int(bool(anchors))
         insecure = [url for url in urls if urlsplit(url).scheme != "https"]
         if insecure:
             announce("error", "New external URLs must use HTTPS: " + ", ".join(insecure))
@@ -103,7 +124,7 @@ def main():
                 # Keep submitted URLs in annotations rather than rendering them as summary HTML.
                 if review:
                     stream.write("Review access/challenge responses and exclusions in the warning annotations.\n")
-        return int(bool(failures))
+        return int(bool(failures or anchors))
 
 
 if __name__ == "__main__":

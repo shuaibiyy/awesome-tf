@@ -8,7 +8,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from check_new_links import check_urls, classify, extract_urls, main
+from check_new_links import broken_anchors, check_urls, classify, extract_urls, main
 
 
 class SelectionTests(unittest.TestCase):
@@ -36,13 +36,36 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(extract_urls(head, config), {"http://new.invalid/tool"})
 
 
+class AnchorTests(unittest.TestCase):
+    def broken(self, markdown):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "empty.toml").write_text("")
+            (root / "page.md").write_text(markdown)
+            return broken_anchors(root / "page.md", root / "empty.toml")
+
+    def test_only_unmatched_in_page_fragments_are_reported(self):
+        self.assertEqual(self.broken('''- [Emoji](#paid-platforms-heavy_dollar_sign)
+- [Gone](#gone)
+- [Other site](https://example.invalid/page#gone-too)
+- [Other file](missing.md#section)
+
+## Paid Platforms :heavy_dollar_sign:
+'''), {"gone"})
+
+    def test_page_without_links(self):
+        self.assertEqual(self.broken("## Heading\n"), set())
+
+
 class EntrypointTests(unittest.TestCase):
+    base = "- [Old](https://old.invalid/dead) - Old description.\n"
+
     def run_main(self, head):
         def git_show(command):
             if command[-1].endswith(":lychee.toml"):
                 return b""
             if command[-1].startswith("base:"):
-                return b"- [Old](https://old.invalid/dead) - Old description.\n"
+                return self.base.encode()
             return head.encode()
         with patch("sys.argv", ["check_new_links.py", "base", "head"]), patch(
             "check_new_links.subprocess.check_output", side_effect=git_show
@@ -56,6 +79,11 @@ class EntrypointTests(unittest.TestCase):
 
     def test_new_http_url_is_rejected(self):
         self.assertEqual(self.run_main("- [New](http://new.invalid/tool)\n"), 1)
+
+    def test_renamed_heading_that_breaks_the_contents_is_rejected(self):
+        self.base = "- [Tools](#tools)\n- [Old](#already-broken)\n\n## Tools\n"
+        self.assertEqual(self.run_main(self.base), 0)
+        self.assertEqual(self.run_main(self.base.replace("## Tools", "## Tooling")), 1)
 
 
 class StaleBranchTests(unittest.TestCase):
