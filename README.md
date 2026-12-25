@@ -587,6 +587,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [HashiCorp Terraform](https://marketplace.visualstudio.com/items?itemName=hashicorp.terraform)
 - [vscode-terraform-live-graph](https://github.com/adamiBs/vscode-terraform-live-graph) - Terraform Live Graph Extension for Visual Studio Code is a plugin that allows you to generate a live Terraform graph as you code.
 - [tf-nav](https://marketplace.visualstudio.com/items?itemName=owenrumney.tf-nav) - Terraform Navigation Extension to created an index of resources by type of file with an easy to navigate treeview.
+- [TerraformGuard](https://github.com/loaitayem/terraformguard-hcl-audit) - VS Code extension that flags risky Terraform and cloud IAM settings offline as you edit.
 
 ## Libraries
 
