@@ -414,6 +414,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [hcledit (mercari)](https://github.com/mercari/hcledit) - Go package to edit HCL configuration
 - [hcledit (minamijoyo)](https://github.com/minamijoyo/hcledit) - A command line editor for HCL.
 - [hclgrep](https://github.com/magodo/hclgrep) - Syntax based grep for HCL(v2).
+- [Hozo](https://github.com/unz47/hozo) - Browser-based AWS diagram editor that writes Terraform (awscc and aws providers), CloudFormation and CDK from the diagram. Generated code is checked with `terraform validate` in CI.
 - [hq](https://github.com/miller-time/hq) - command-line HCL processor
 - [iam-policy-json-to-terraform](https://github.com/flosell/iam-policy-json-to-terraform) - Small tool to convert an IAM Policy in JSON format into a Terraform aws_iam_policy_document
 - [Infracost](https://github.com/infracost/infracost) - Cloud cost estimates for Terraform in your CLI and pull requests.
