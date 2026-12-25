@@ -10,6 +10,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -21,12 +22,12 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import check_new_links
 from review_entries import assess, compare, parse
 from review_model import (
-    CHECKLIST, CONCERN, INSPECTED, QUEUES, TESTED, UNKNOWN, VERIFIED, check, problems, source, words)
+    CHECKLIST, CONCERN, INSPECTED, QUEUES, TESTED, UNKNOWN, VERIFIED, check, kind_of, problems, source, words)
 import review_report
 
 REPOSITORY = "shuaibiyy/awesome-tf"
@@ -34,6 +35,18 @@ BRANCH = "master"
 FRESH = timedelta(days=7)
 FRESH_PROBLEM = timedelta(days=1)  # look again soon at anything that failed or was blocked
 APPROVAL_WINDOW = timedelta(days=30)
+EVIDENCE = 2  # bump when the facts kept about a project change shape, so older ones are read again
+
+# What a description may say a provider manages, and the resource names that would back it up.
+# Names of the service itself ("identity provider server") are too common to include "server".
+MANAGED = {name: re.compile(pattern) for name, pattern in {
+    "firewalls": r"firewall|security_group|acl", "SSH keys": r"ssh|key", "networks": r"network|vpc|subnet|vnet",
+    "volumes": r"volume|disk|storage|block", "load balancers": r"balancer|lb", "DNS": r"dns|zone|record|domain",
+    "databases": r"database|db|sql|postgres", "monitors": r"monitor|check", "status pages": r"page",
+    "maintenance windows": r"maintenance|window", "incidents": r"incident", "certificates": r"cert",
+    "backups": r"backup|snapshot", "pipelines": r"pipeline"}.items()}
+PART_OF = re.compile(r"\b(\d+) (?:of|out of) (?:the |its |all )?(\d+)\b")
+DOCUMENTATION = re.compile(r"\b(?:docs?|documentation|guides?|reference)\b", re.I)
 
 PULLS = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
 pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
@@ -95,7 +108,7 @@ class Store:
 
     def cached(self, key):
         """Return stored evidence that is still fresh enough to use, or None."""
-        item = self.read(f"evidence/{digest(key)}.json")
+        item = self.stored(key)
         if not item:
             return None
         limit = FRESH if item["value"].get("state") == "ok" else FRESH_PROBLEM
@@ -105,9 +118,13 @@ class Store:
             return item
         return None
 
+    def stored(self, key):
+        item = self.read(f"evidence/{digest(key)}.json")
+        return item if item and item.get("format") == EVIDENCE else None
+
     def keep(self, key, value):
         self.fetched.add(key)
-        item = {"key": key, "checked": now().isoformat(), "value": value}
+        item = {"key": key, "format": EVIDENCE, "checked": now().isoformat(), "value": value}
         self.write(f"evidence/{digest(key)}.json", item)
         return item
 
@@ -123,7 +140,7 @@ class Store:
             # Pages and registries are untrusted, so an odd answer must not stop the other reviews.
             value = {"state": "unavailable", "why": f"{type(error).__name__}: {error}"[:200]}
             # Keep older good evidence instead of replacing it with an outage.
-            if (old := self.read(f"evidence/{digest(key)}.json")) and old["value"].get("state") == "ok":
+            if (old := self.stored(key)) and old["value"].get("state") == "ok":
                 return old
         return self.keep(key, value)
 
@@ -158,6 +175,15 @@ def decode(content):
     return base64.b64decode(content).decode("utf-8", "replace")
 
 
+def path_facts(slug, kind, revision, path):
+    """Read the document for a file or directory inside a repository."""
+    place = f"readme/{path}" if kind == "tree" else f"contents/{path}"
+    found = api(f"repos/{slug}/{place}?ref={revision}")
+    if not found or not found.get("content"):
+        return {"state": "missing"}
+    return {"state": "ok", "readme": decode(found["content"])[:60000], "url": found["html_url"]}
+
+
 class HttpsOnly(urllib.request.HTTPRedirectHandler):
     """Submitted pages choose where they redirect, so hold redirects to the same rule."""
 
@@ -183,6 +209,37 @@ def fetch_page(url, limit=2_000_000):
         raise Unavailable(f"could not connect: {type(error).__name__}") from error
 
 
+def visible(body):
+    """Return the text of an HTML page without scripts and markup."""
+    text = re.sub(r"<(script|style|noscript)\b.*?</\1>|<!--.*?-->|<[^>]+>", " ", body, flags=re.S | re.I)
+    return re.sub(r"\s+", " ", text)
+
+
+def mentions(text):
+    return len(re.findall(r"terraform|opentofu", text, re.I))
+
+
+def documentation(address, body):
+    """Return the page of a site's own documentation that says the most about Terraform."""
+    host = urlsplit(address).netloc
+    links = {}
+    for target, label in re.findall(r'<a\b[^>]*?href="([^"#]+)[^"]*"[^>]*>(.*?)</a>', body, re.S | re.I):
+        target = urljoin(address, html.unescape(target))
+        parts = urlsplit(target)
+        if parts.scheme == "https" and (parts.netloc == host or parts.netloc.endswith(f".{host}")) \
+                and DOCUMENTATION.search(f"{parts.netloc} {parts.path}"):
+            links[target] = min(links.get(target, True), not mentions(f"{parts.path} {visible(label)}"))
+    found = []
+    for target in sorted(links, key=lambda target: (links[target], len(target), target))[:2]:
+        try:
+            status, _, page = fetch_page(target)
+        except Unavailable:
+            continue
+        if status == 200:
+            found.append({"url": target, "mentions": mentions(visible(page))})
+    return max(found, key=lambda page: page["mentions"], default=None)
+
+
 def page_facts(url):
     status, final, body = fetch_page(url)
     if status in (404, 410):
@@ -190,10 +247,16 @@ def page_facts(url):
     if status != 200:
         raise Unavailable(f"the page answered {status}")
     title = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
-    text = re.sub(r"<(script|style|noscript)\b.*?</\1>|<!--.*?-->|<[^>]+>", " ", body, flags=re.S | re.I)
-    text = re.sub(r"\s+", " ", text)
+    text = visible(body)
+    dates = re.findall(r'"date(?:Modified|Published)"\s*:\s*"(\d{4}-\d\d-\d\d)|<time\b[^>]*\bdatetime="(\d{4}-\d\d-\d\d)|'
+                       r'(?:modified|published)_time"\s+content="(\d{4}-\d\d-\d\d)', body)
+    today = str(now().date())
+    repositories = re.findall(r"https://github\.com/([\w.-]+/[\w.-]+)", body)
     return {"state": "ok", "final": final, "title": re.sub(r"\s+", " ", title[1]).strip()[:200] if title else "",
-            "mentions": len(re.findall(r"terraform|opentofu", text, re.I)), "text": text[:20000]}
+            "mentions": mentions(text), "length": len(text),
+            "dated": max((date for found in dates for date in found if date and date <= today), default=None),
+            "repositories": sorted({slug.removesuffix(".git") for slug in repositories})[:20],
+            "documentation": documentation(final, body)}
 
 
 def registry_facts(namespace, name):
@@ -219,8 +282,9 @@ def github_slug(url):
 class Inspector:
     """Turn evidence about a project into checks. It reports facts and never recommends."""
 
-    def __init__(self, store):
+    def __init__(self, store, listed=()):
         self.store = store
+        self.listed = {entry.name.lower(): entry for entry in listed if len(entry.name) > 4}
 
     def __call__(self, entry):
         slug = github_slug(entry.url)
@@ -236,33 +300,80 @@ class Inspector:
         if facts["state"] != "ok":
             missing = check(UNKNOWN, "The repository could not be read. That says nothing about the project.")
             return {"maintenance": missing, "usability": missing}
+        path = [part for part in urlsplit(entry.url).path.split("/") if part][2:]
+        readme, address, read = facts["readme"], home, seen
+        if path:
+            inside = self.document(slug, path)
+            readme, address, read = inside["value"].get("readme"), inside["value"].get("url"), inside["checked"]
+        result = {"maintenance": self.upkeep(slug, facts, seen)}
+        if readme is None:
+            result["usability"] = check(UNKNOWN, "The linked path has no document that could be read. Open it.", INSPECTED,
+                                        [source(entry.url, seen)])
+            return result
+        proof = [source(address, read)]
+        result["usability"] = self.usability(slug, facts, seen) if not path else self.guidance(readme, proof)
+        result["purpose"] = self.relevance(mentions(readme), len(readme), "README", proof)
+        if wrong := self.contradictions(entry, facts, readme):
+            result["accuracy"] = check(CONCERN, " ".join(wrong), INSPECTED, proof)
+        elif untraced := self.untraced(entry, facts, readme):
+            result["accuracy"] = check(
+                UNKNOWN, "Not found in the README or documented resources, so check these words first: "
+                + ", ".join(untraced[:8]) + ".", INSPECTED, proof)
+        return result
+
+    def document(self, slug, path):
+        """Read what a link inside a repository points at: /tree/<revision>/<path> or /blob/..."""
+        if len(path) < 3 or path[0] not in ("tree", "blob") or ".." in path:
+            return {"checked": "", "value": {"state": "missing"}}
+        kind, revision, inner = path[0], path[1], "/".join(path[2:])
+        return self.store.evidence(f"path:{slug}/{'/'.join(path)}", lambda: path_facts(slug, kind, revision, inner))
+
+    @staticmethod
+    def relevance(count, length, place, evidence):
+        """Report how much a document says about Terraform. Whether that is enough is a judgment."""
+        times = "only once" if count == 1 else f"{count} times"
+        reason = f"The {place} mentions Terraform or OpenTofu {times}." if count else \
+            f"The {place} never mentions Terraform or OpenTofu."
+        if count <= 1 and length >= 2000:  # a short document says too little about anything
+            return check(CONCERN, f"{reason} Find out whether support for it is central or optional.", INSPECTED, evidence)
+        return check(UNKNOWN, f"{reason} No reviewer has recorded who this helps, and how.", INSPECTED, evidence)
+
+    def contradictions(self, entry, facts, readme):
+        """Compare specific claims in the description with what the project documents."""
+        described = entry.text.split("](", 1)[1].partition(")")[2]
+        prose = re.sub(r"\[[^\]]*\]\([^)]*\)|:\w+:", " ", described)
+        found = []
+        if facts["resources"] and kind_of(entry.section, entry.name, entry.url) == "provider":
+            documented = " ".join(facts["resources"])
+            if missing := [name for name, pattern in MANAGED.items()
+                           if re.search(rf"\b{name.rstrip('s')}s?\b", prose, re.I) and not pattern.search(documented)]:
+                found.append(f"No documented resource or data source matches: {', '.join(missing)}.")
+        for part, whole in PART_OF.findall(readme):
+            if int(part) < int(whole) and re.search(rf"\b{whole}\b", prose) and not re.search(rf"\b{part}\b", prose):
+                found.append(f"The entry says {whole}, but the README says {part} of {whole}.")
+                break
+        for claimed in re.findall(r"\b(?:archived|abandoned) ([\w.-]+)", prose, re.I):
+            other = self.listed.get(claimed.lower().rstrip("."))
+            if other and (slug := github_slug(other.url)):
+                state = self.store.evidence(f"repo:{slug}", lambda: repository_facts(slug))["value"]
+                if state["state"] == "ok" and not state["archived"]:
+                    found.append(f"The entry calls {other.name} archived or abandoned, but its repository is not archived.")
+        return found
+
+    @staticmethod
+    def upkeep(slug, facts, seen, prefix=""):
+        """Say whether a repository is where the project lives now."""
+        home = f"https://github.com/{slug}"
         latest = facts["releases"][0] if facts["releases"] else None
         note = f"last push {facts['pushed'][:10]}, {facts['stars']} stars"
         state = "; ".join([f"latest release {latest['tag']}" if latest else "no releases",
                            f"{facts['tests']} test files", f"license {facts['license'] or 'not detected'}"])
         if facts["name"].lower() != slug.lower():
-            maintenance = check(CONCERN, f"The repository moved to {facts['name']}.", INSPECTED,
-                                [source(f"https://github.com/{facts['name']}", seen, note)])
-        elif facts["archived"]:
-            maintenance = check(CONCERN, "The repository is archived.", INSPECTED, [source(home, seen, note)])
-        else:
-            maintenance = check(VERIFIED, f"Not archived or moved; {state}.", INSPECTED, [source(home, seen, note)])
-        deeper = [part for part in urlsplit(entry.url).path.split("/") if part][2:]
-        if deeper:
-            usability = check(UNKNOWN, "The entry links inside a larger repository, whose README may describe something "
-                              "else. Open the linked path.", INSPECTED, [source(entry.url, seen)])
-        else:
-            usability = self.usability(slug, facts, seen)
-        result = {"maintenance": maintenance, "usability": usability}
-        mentions = len(re.findall(r"terraform|opentofu", facts["readme"], re.I))
-        result["purpose"] = check(
-            UNKNOWN, f"The README mentions Terraform or OpenTofu {mentions} time{'s' * (mentions != 1)}. "
-            "No reviewer has recorded who this helps, and how.", INSPECTED, [source(home, seen)])
-        if untraced := self.untraced(entry, facts):
-            result["accuracy"] = check(
-                UNKNOWN, "Not found in the README or documented resources, so check these words first: "
-                + ", ".join(untraced[:8]) + ".", INSPECTED, [source(home, seen)])
-        return result
+            return check(CONCERN, f"The repository moved to {facts['name']}.", INSPECTED,
+                         [source(f"https://github.com/{facts['name']}", seen, note)])
+        if facts["archived"]:
+            return check(CONCERN, "The repository is archived.", INSPECTED, [source(home, seen, note)])
+        return check(VERIFIED, f"{prefix}Not archived or moved; {state}.", INSPECTED, [source(home, seen, note)])
 
     def usability(self, slug, facts, seen):
         readme = f"https://github.com/{slug}/blob/{facts['commit'] or 'HEAD'}/{facts['readme_path'] or ''}"
@@ -277,17 +388,21 @@ class Inspector:
                 return check(VERIFIED, f"Published on {' and '.join(places)}, with {len(facts['resources'])} "
                              "documented resources and data sources. Not run.", INSPECTED,
                              [source(f"https://registry.terraform.io/providers/{namespace}/{name}", item["checked"])])
-        install = re.search(r"^#+.*\b(?:install|getting started|quick ?start|usage|set ?up|try it)", facts["readme"], re.M | re.I)
-        example = "```" in facts["readme"]
-        if install and example:
-            return check(VERIFIED, "The README documents how to get it and shows an example. Not run.", INSPECTED,
-                         [source(readme, seen)])
-        lacking = " or ".join(name for name, found in (("install steps", install), ("an example", example)) if not found)
-        return check(UNKNOWN, f"The README does not obviously show {lacking}.", INSPECTED, [source(readme, seen)])
+        return self.guidance(facts["readme"], [source(readme, seen)])
 
     @staticmethod
-    def untraced(entry, facts):
-        known = set(words(facts["readme"])) | set(words(" ".join(facts["resources"]).replace("_", " ").replace("-", " ")))
+    def guidance(readme, evidence):
+        install = re.search(r"^#+.*\b(?:install|getting started|quick ?start|usage|set ?up|try it|run (?:it )?locally)",
+                            readme, re.M | re.I)
+        example = "```" in readme
+        if install and example:
+            return check(VERIFIED, "The README documents how to get it and shows an example. Not run.", INSPECTED, evidence)
+        lacking = " or ".join(name for name, found in (("install steps", install), ("an example", example)) if not found)
+        return check(UNKNOWN, f"The README does not obviously show {lacking}.", INSPECTED, evidence)
+
+    @staticmethod
+    def untraced(entry, facts, readme):
+        known = set(words(readme)) | set(words(" ".join(facts["resources"]).replace("_", " ").replace("-", " ")))
         described = entry.text.split("](", 1)[1].partition(")")[2]
         missing = []
         for word in re.findall(r"[A-Za-z][A-Za-z0-9]{3,}", re.sub(r"\]\([^)]*\)|:\w+:", " ", described)):
@@ -307,15 +422,36 @@ class Inspector:
             missing = check(UNKNOWN, "The page could not be read. That says nothing about the project.")
             return {"maintenance": missing, "usability": missing}
 
+        guide = facts["documentation"]
+        if guide and guide["mentions"] >= 5:
+            usability = check(VERIFIED, f"Its public documentation covers Terraform ({guide['mentions']} mentions). Not run.",
+                              INSPECTED, [source(guide["url"], seen)])
+        elif facts["mentions"] >= 10 and kind_of(entry.section, entry.name, entry.url) == "learning":
+            usability = check(VERIFIED, f"The page is public and covers Terraform ({facts['mentions']} mentions). "
+                              "Its quality was not judged.", INSPECTED, evidence)
+        else:
+            usability = check(UNKNOWN, "No public documentation about its Terraform support was found from this page. "
+                              "Try it to confirm that it works.", INSPECTED, evidence)
+        return {"maintenance": self.page_upkeep(entry, facts, seen, evidence), "usability": usability,
+                "purpose": self.relevance(facts["mentions"], facts["length"], "page", evidence)}
+
+    def page_upkeep(self, entry, facts, seen, evidence):
         def host(url):
             return urlsplit(url).netloc.lower().removeprefix("www.")
-        moved = host(facts["final"]) != host(entry.url)
-        maintenance = check(CONCERN, f"The page redirects to {host(facts['final'])}.", INSPECTED, evidence) if moved \
-            else check(UNKNOWN, "The page responds. Whether it is maintained was not checked.", INSPECTED, evidence)
-        usability = check(UNKNOWN, f"The page's own text mentions Terraform or OpenTofu {facts['mentions']} times. "
-                          "Try it to confirm that it works." if facts["mentions"] else
-                          "The page's own text never mentions Terraform. It may need a browser.", INSPECTED, evidence)
-        return {"maintenance": maintenance, "usability": usability}
+
+        def plain(text):
+            return re.sub(r"[^a-z0-9]", "", text.lower())
+        if host(facts["final"]) != host(entry.url):
+            return check(CONCERN, f"The page redirects to {host(facts['final'])}.", INSPECTED, evidence)
+        for slug in facts["repositories"]:
+            # Pages link to many repositories. Only one that shares the entry's name is its own.
+            if any(len(plain(part)) > 4 and plain(part) in plain(entry.name) for part in slug.split("/")):
+                item = self.store.evidence(f"repo:{slug}", lambda: repository_facts(slug))
+                if item["value"]["state"] == "ok":
+                    return self.upkeep(slug, item["value"], item["checked"], f"The page links to {slug}. ")
+        if facts["dated"]:
+            return check(VERIFIED, f"The page responds and is dated {facts['dated']}.", INSPECTED, evidence)
+        return check(UNKNOWN, "The page responds. Whether it is maintained was not checked.", INSPECTED, evidence)
 
 
 class Mirror:
@@ -610,7 +746,7 @@ class Review:
             scans = [links.read(proposals[number][side]) for side in ("before", "after")]
             proposals[number]["urls"] = set(scans[1]["urls"]) - set(scans[0]["urls"]) if all(scans) else set()
         links.check(set().union(*(proposals[number]["urls"] for number in readable)))
-        inspector = Inspector(self.store)
+        inspector = Inspector(self.store, parse(self.mirror.show(snapshot["base"])))
         with ThreadPoolExecutor(6) as pool:  # Fill the cache in parallel; records are built from it below.
             list(pool.map(inspector, [entry for number in readable for entry in proposals[number]["entries"]]))
         old_records = self.store.read("records.json", {})

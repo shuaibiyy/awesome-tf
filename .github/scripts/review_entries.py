@@ -71,6 +71,7 @@ ADVICE = {
     "promotional": "Suggest a neutral, factual description.",
     "same-name": "Confirm the entries are different projects.",
     "section": "Consider the section that matches this kind of project.",
+    "site-name": "Name the page the link opens, not the whole site.",
     "thin": "Ask what the reader can do with it.",
     "tracking-url": "Ask for the canonical URL.",
 }
@@ -121,6 +122,13 @@ def identity(url):
     query = urlencode(sorted((name, value) for name, value in parse_qsl(parts.query)
                              if not TRACKING.fullmatch(name)))
     return host, path, query
+
+
+def named_after_site(entry):
+    """Tell whether an entry has the name of a website but links to one page deep inside it."""
+    host, path, _ = identity(entry.url)
+    name = re.sub(r"[^a-z0-9]", "", entry.name.lower())
+    return path.count("/") >= 2 and host != "github.com" and name in host.replace("-", "").split(".")[:-1]
 
 
 def compare(base, head):
@@ -204,6 +212,9 @@ def review_wording(changes, sections):
                 findings.append(Finding(rule, entry.line, f"\"{entry.name}\" says \"{match[0]}\"."))
         if kind == "added" and len(re.findall(r"\w+", MARKER_OR_LINK.sub(" ", prose))) < 5:
             findings.append(Finding("thin", entry.line, f"\"{entry.name}\" has almost no description."))
+        if kind == "added" and named_after_site(entry):
+            findings.append(Finding("site-name", entry.line,
+                                    f"\"{entry.name}\" is the name of the site, but the link opens one page of it."))
         if kind == "added" and entry.section == "Tools" and "CI" in sections and ACTION.search(entry.text):
             findings.append(Finding("section", entry.line,
                                     f"\"{entry.name}\" is a GitHub Action, and there is a CI section."))
@@ -287,7 +298,10 @@ def entry_checks(change, rules, terms, links, inspected, conflict):
     }
     checks.update({name: result for name, result in inspected.items() if checks.get(name, {}).get("status") != CONCERN})
     if wording := rules & {"changed-description", "promotional", "comparative"}:
-        checks["accuracy"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(wording)), INSPECTED)
+        found = inspected.get("accuracy", {})
+        known = [found["reason"]] if found.get("status") == CONCERN else []
+        checks["accuracy"] = check(CONCERN, " ".join(known + [ADVICE[rule] for rule in sorted(wording)]), INSPECTED,
+                                   found.get("evidence", []) if known else [])
     else:
         checks.setdefault("accuracy", check(UNKNOWN, "No reviewer has compared the claims with the project."))
     if "changed-link" in rules:
@@ -300,7 +314,7 @@ def entry_checks(change, rules, terms, links, inspected, conflict):
         checks["disclosure"] = check(UNKNOWN, f"An affiliation is stated. {terms}", CLAIM)
     else:
         checks["disclosure"] = check(UNKNOWN, "The affiliation could not be read.")
-    if asked := rules & {"tracking-url", "same-name", "section"}:
+    if asked := rules & {"tracking-url", "same-name", "section", "site-name"}:
         checks["placement"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(asked)), INSPECTED)
     elif links and links["status"] == "failed":
         checks["placement"] = check(CONCERN, "A link check failed for this pull request.", TESTED)
@@ -357,6 +371,10 @@ def next_step(record, links):
     if rules:
         return {"by": "reviewer", "action": "Check these prompts, and ask the author where they hold: "
                                             + ", ".join(rules) + "."}
+    concerns = sorted({name for item in record["items"] for name, result in item["checks"].items()
+                       if result["status"] == CONCERN})
+    if concerns:
+        return {"by": "reviewer", "action": f"Look into the concerns about {', '.join(concerns)}."}
     if all(item["change"] == "files" for item in record["items"]):
         return {"by": "reviewer", "action": "Read the diff and the hosted run."}
     return {"by": "reviewer", "action": "Open the project and record its purpose and value. Nothing here did that."}

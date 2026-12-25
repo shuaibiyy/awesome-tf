@@ -106,6 +106,7 @@ class ChangeTests(unittest.TestCase):
             ("- [beta](https://github.com/example/beta) - Visualize Terraform plans.", "thin"),
             ("- [beta](https://github.com/example/beta) - GitHub Action that comments on module changes.", "section"),
             ("- [terraform-provider-cup](https://github.com/example/terraform-provider-cup) - Manages every cup you own.", "section"),
+            ("- [Beta Academy](https://beta-academy.example/errors/state-lock) - Explains how to clear a state lock.", "site-name"),
         ):
             with self.subTest(line=line):
                 self.assertEqual(rules(review(add(line))), [rule])
@@ -169,6 +170,7 @@ class ComparisonTests(unittest.TestCase):
         submission = {"author": "someone", "body": BODY}
         record = assess(submission, platforms, head)
         self.assertEqual(record["items"][0]["closest"]["master"][0]["name"], "anvil")
+
 
 class IncompleteTests(unittest.TestCase):
     LINE = "- [beta](https://github.com/example/beta) - Prints which modules a change affects."
