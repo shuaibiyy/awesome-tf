@@ -581,6 +581,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [setup-terraform](https://github.com/hashicorp/setup-terraform) - Sets up Terraform CLI in your GitHub Actions workflow.
 - [terraform-plan](https://github.com/cds-snc/terraform-plan) - GitHub Action to run Terraform plan and add a comment with the changes.
 - [terraform-risk-assessor](https://github.com/Liam-Johnston/terraform-risk-assessor) - GitHub Action that analyses Terraform plan changes with AI and comments a risk assessment on pull requests.
+- [terragrunt-plan-summary](https://github.com/leohori/terragrunt-plan-summary) - GitHub Action that summarizes a `terragrunt run --all plan` in one pull request comment from the JSON plans: per-unit changes, the reason for each replacement or destroy, security-sensitive AWS changes, protected resources and units whose plan failed. Also on the [GitHub Marketplace](https://github.com/marketplace/actions/terragrunt-plan-summary).
 
 ### VS Code Extensions
 
