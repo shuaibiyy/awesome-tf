@@ -31,6 +31,6 @@ python3 .github/scripts/review_prs.py --all --offline # again, from saved data
 python3 .github/scripts/review_prs.py 123 --decide candidate --action "Merge after a last look" --set for="Fills a gap"
 ```
 
-Reports, evidence, and decisions are saved in `~/.local/share/awesome-tf-reviews`. A decision applies to the commits it was made on, and is flagged when they or the evidence change.
+Reports, evidence, and decisions are saved in `~/.local/share/awesome-tf-reviews`. A decision applies to the commits it was made on, and is flagged when they or the evidence change. [The maintenance guide](.github/maintenance.md) describes the weekly routine.
 
 Treat bot-blocked or excluded URLs as requiring manual verification. Any new checker exception should be narrowly scoped and explain the independent verification; do not bypass failures merely to obtain a green check.
