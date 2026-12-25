@@ -1,0 +1,26 @@
+.github/scripts/fixtures/submissions.json
+  h_9df9c32c3f321d 25,27-36
+.github/scripts/review_entries.py
+  h_9df9c32c3f321d 44,48-50,74,127-133,215-217,228-252,268-269,276-280,301-304,313-314,317,374-377,397-398,401-402,416-417,419
+.github/scripts/review_model.py
+  h_9df9c32c3f321d 104-105,111-113,118-120
+.github/scripts/review_prs.py
+  h_9df9c32c3f321d 13,25,30,38-49,111,121-124,127,143,178-186,212-242,250-254,256-259,285,287,303-366,372-376,391-397,399,401,404-405,425-438,441-454,571-572,583-586,749,785
+.github/scripts/test_review_prs.py
+  h_9df9c32c3f321d 37-38,76-78,230,233,235,257-321,365-373
+.github/scripts/test_review_record.py
+  h_9df9c32c3f321d 109,114-125,161,167-173
+README.md
+  h_9df9c32c3f321d 120,146,151,178,180,232-233,306,357,363,381,389,414,437,465,562,601
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "21e6dcfd957319f782e09a2b6fa3e94e5fe21eb0",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
