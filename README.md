@@ -427,8 +427,8 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [pug](https://github.com/leg100/pug) - The terminal user interface for terraform power users.
 - [pytest-terraform](https://github.com/cloud-custodian/pytest-terraform) - pytest terraform plugin with fixtures and offline replay support.
 - [python-terrafile](https://github.com/claranet/python-terrafile) - Systematically manage external modules from Github for use in Terraform.
-- [rds-pg14-audit](https://github.com/stephanet88/rds-pg14-audit) - Scans Terraform, CDK, and CloudFormation for AWS RDS PostgreSQL 11 to 14 instances and estimates their Extended Support surcharges.
 - [regula](https://github.com/fugue/regula) - Evaluates Terraform infrastructure-as-code for potential AWS, Azure, and Google Cloud security misconfigurations and compliance violations prior to deployment.
+- [rds-pg14-audit](https://github.com/stephanet88/rds-pg14-audit) - Scans Terraform, CDK, and CloudFormation for AWS RDS PostgreSQL 11 to 14 instances and estimates their Extended Support surcharges.
 - [redc](https://github.com/wgpsec/redc) - Next-generation red team infrastructure automation tool built on Terraform, supporting multi-cloud deployment (Alibaba Cloud, Tencent Cloud, AWS, etc.) with one-command deployment for creating, configuring, and destroying red team environments.
 - [renovate-config](https://github.com/SpotOnInc/renovate-config) - Sharable Config Presets for Renovatebot, especially useful for DevOps folks.
 - [repro-lambda](https://github.com/antonbabenko/repro-lambda) - Builds byte-identical AWS Lambda packages on macOS and Linux, uploads them to S3 by content hash, and passes them to terraform-aws-lambda as `s3_existing_package`, so `terraform plan` builds nothing.
