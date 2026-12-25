@@ -23,11 +23,17 @@ A decision is one of these. What has to happen before it can be carried out, suc
 | `decline` | It does not belong on the list as it is. Say what would change that. |
 | `defer` | It cannot be judged now. Say what is missing. |
 
-Each one needs a one-sentence recommendation, the strongest reason for and against, and the next step. When a pull request adds several projects, decide on each of them.
+Each one needs a one-sentence recommendation, the strongest reason for and against, and the next step. When a pull request adds several projects, decide on each of them with `--entry NAME=accept` and `--answer NAME:value="..."`.
+
+Before accepting an entry, answer why a Terraform user would care, what it adds to the list, and whether it works. A project can work well and still add too little: compare it with the closest entries, and prefer the one that helps readers most. The report lists what to look for in each kind of project. Its prompts come from pattern matching, so look before you act on one.
+
+These cannot be detected and need a person: thin wrappers, support for Terraform that is only incidental, copies under a new name, and features that are advertised but do not work.
 
 ```sh
 python3 .github/scripts/review_prs.py 123 --decide accept --action "Merge." --set recommendation="Include it." \
-  --set for="Fills a gap." --set against="It is new." --set change="A listed tool gains the same feature."
+  --set for="Fills a gap." --set against="It is new." --set change="A listed tool gains the same feature." \
+  --answer purpose="Shows which modules a plan changes." --answer value="Nothing listed does this." \
+  --answer usability="Ran it on a sample plan."
 python3 .github/scripts/review_prs.py 123 --confirm "The new license is still open source."
 ```
 
@@ -60,5 +66,5 @@ A maintainer may close a pull request when its author has not responded for 60 d
 ## Conventions
 
 - **Paid marker:** use :heavy_dollar_sign: when the listed project itself costs money. A free provider for a paid service does not need it.
-- **Own projects:** a maintainer with an interest in a submission, or in one it competes with, leaves the decision to someone else.
+- **Own projects:** a maintainer with an interest in a submission, or in one it competes with, leaves the decision to someone else. Record why with `--set independent="..."`.
 - **Tests that were not run:** say so. Reading the documentation and running the project are different kinds of evidence.

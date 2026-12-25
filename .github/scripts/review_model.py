@@ -13,7 +13,7 @@ import math
 import re
 
 SCHEMA = 2  # shape of the record
-CHECKLIST = "1"  # meaning of the checks; bump it to have recorded decisions looked at again
+CHECKLIST = "2"  # meaning of the checks; bump it to have recorded decisions looked at again
 
 VERIFIED, CONCERN, UNKNOWN, NOT_APPLICABLE = "verified", "concern", "unknown", "n/a"
 
@@ -27,6 +27,7 @@ ENTRY_CHECKS = {
     "usability": "Is there an install or access path and an example, demo or sample output?",
     "accuracy": "Do the claims match the actual capabilities and limits?",
     "maintenance": "Is this the canonical, maintained home of the project?",
+    "safety": "What does it run, read or send, and under which license?",
     "disclosure": "Are affiliation, cost and access terms clear?",
     "placement": "Are the section, links and wording right?",
 }
@@ -36,6 +37,40 @@ FILE_CHECKS = {
     "privileges": "Are triggers, permissions and safeguards unchanged or justified?",
     "compatibility": "Do the release notes and a hosted run support the change?",
 }
+
+# The checks answer four questions. An entry cannot be accepted while one of ANSWERED is open.
+QUESTIONS = {
+    "Why would a Terraform user care?": ("purpose",),
+    "What does it add to the list?": ("value",),
+    "Does it work?": ("usability", "accuracy"),
+    "Can people trust it?": ("maintenance", "safety", "disclosure"),
+    "Is the entry right?": ("placement",),
+}
+ANSWERED = ("purpose", "value", "usability")
+
+# What to look for in each kind of project. One project can be several kinds.
+LENSES = {
+    "Provider": "Which resources it manages, and for whom. Providers for different services can each belong here, so "
+                "compare them for users of the same service. Look for a registry page, an example, import, and how "
+                "secrets are kept in state.",
+    "Module": "Infrastructure that others can reuse, not a wrapper around one resource. Look for inputs, outputs, a "
+              "complete example and the provider versions it supports.",
+    "Learning resource": "Terraform content of its own, current versions, and which part is free.",
+    "Hosted or commercial service": "A way to try the Terraform part, public documentation of it, clear prices, and what happens to "
+                      "state, plans and credentials.",
+    "Editor extension": "A marketplace page, which files it reads, and what it adds to the official extension.",
+    "CI/CD": "The permissions and secrets it needs, how it treats forks, and whether it applies exactly what was reviewed.",
+    "Testing": "What it runs against, which mistakes it finds, and where it differs from the real cloud.",
+    "Security and policy": "Its rules, what it reports or blocks, and what it cannot see, such as unknown values in a plan.",
+    "Visualization": "Whether it reads code, a plan or state, whether it resolves references or matches names, and where "
+                     "the file goes.",
+    "Cost": "Where prices come from and how old they are, what is left out, and how unknown usage is treated.",
+    "AI-assisted": "A Terraform workflow that someone can repeat, what is sent to which service, and how the result is "
+                   "checked before it is applied. Prompting a general model is not enough.",
+    "Developer tool": "An install that works, what it reads and changes, and what it does that Terraform or a listed "
+                      "tool does not.",
+}
+ASSISTED = re.compile(r"\bAI\b|\bLLMs?\b|\bMCP\b|\bGPT\b|\bClaude\b|\bCopilot\b|\bartificial intelligence\b|\bagentic\b")
 
 STOP = frozenset(
     "terraform opentofu tofu provider providers the and for with that from into your you are can its this "
@@ -147,6 +182,24 @@ def kind_of(section, name, url):
     if re.search(r"platforms|registries", section, re.I):
         return "platform"
     return "tool"
+
+
+def lenses(section, name, url, text):
+    """Name the kinds of project an entry is, so that a reviewer knows what to look for."""
+    kind = kind_of(section, name, url)
+    if kind in ("provider", "module", "learning"):
+        return [{"provider": "Provider", "module": "Module", "learning": "Learning resource"}[kind]]
+    found = tasks(text)
+    prose = re.sub(r"\]\([^)]*\)|https?://\S+", " ", text)
+    kinds = {
+        "Hosted or commercial service": kind == "platform" and "self-hosted" not in section.lower()
+        or not re.search(r"//(?:www\.)?(?:github\.com|marketplace\.visualstudio\.com)/", url),
+        "Editor extension": bool(re.search(r"editor|vs code", section, re.I)),
+        "CI/CD": section == "CI" or bool(re.search(r"\bGitHub Actions?\b|\bpull requests?\b", prose, re.I)),
+        "Testing": section == "Testing", "Security and policy": "Static checks and security" in found,
+        "Visualization": "Diagrams and graphs" in found, "Cost": "Cost estimation" in found,
+        "AI-assisted": bool(ASSISTED.search(prose))}
+    return [name for name, applies in kinds.items() if applies] or ["Developer tool"]
 
 
 def problems(record):

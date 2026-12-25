@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from review_entries import assess, main, summarize
-from review_model import CONCERN, NOT_APPLICABLE, UNKNOWN, VERIFIED, digest, problems
+from review_model import (
+    CONCERN, ENTRY_CHECKS, NOT_APPLICABLE, QUESTIONS, UNKNOWN, VERIFIED, digest, lenses, problems)
 
 BASE = """# List
 
@@ -96,14 +97,15 @@ class ChangeTests(unittest.TestCase):
         record = self.assert_changes(
             add("- [alpha](https://www.github.com/Example/Alpha/) - Formats all of your Terraform files.\n"
                 "- [viewer](https://github.com/example/plan-viewer?ref=x) - Shows a plan as a tree.", "## CI\n\n"),
-            [("added", "alpha"), ("added", "viewer")], ["duplicate", "duplicate", "tracking-url"])
+            [("added", "alpha"), ("added", "viewer")], ["bundle", "duplicate", "duplicate", "tracking-url"],
+            body="I maintain alpha and viewer.")
         self.assertEqual([item["checks"]["value"]["status"] for item in record["items"]], [CONCERN, CONCERN])
 
     def test_each_entry_keeps_its_own_outcome(self):
         record = self.assert_changes(
             add("- [beta](https://github.com/example/beta) - The ultimate tool for module graphs in teams.\n"
                 "- [gamma](https://github.com/example/gamma) - Writes changelogs for module releases."),
-            [("added", "beta"), ("added", "gamma")], ["promotional"])
+            [("added", "beta"), ("added", "gamma")], ["bundle", "promotional"], body="I maintain beta and gamma.")
         self.assertEqual([item["checks"]["accuracy"]["status"] for item in record["items"]], [CONCERN, UNKNOWN])
 
     def test_wording_and_placement(self):
@@ -117,6 +119,48 @@ class ChangeTests(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertEqual(rules(review(add(line))), [rule])
+
+    def test_project_that_the_description_leaves_out(self):
+        lines = ("- [beta](https://github.com/example/beta) - Prints which modules a change affects.\n"
+                 "- [Gamma guide](https://github.com/example/gamma) - Writes changelogs for module releases.")
+        for body, expected in (("I maintain beta.", ["Gamma guide"]), ("I maintain beta and github.com/example/gamma.", []),
+                               ("I maintain beta, see the site.", ["Gamma guide"])):
+            with self.subTest(body=body):
+                record = review(add(lines), body)
+                self.assertEqual([item["name"] for item in record["items"] if item["checks"]["value"]["status"] == CONCERN], expected)
+                self.assertIn("bundle", rules(record))
+
+    def test_site_root_that_the_description_leaves_out(self):
+        lines = ("- [beta](https://github.com/example/beta) - Prints which modules a change affects.\n"
+                 "- [Delta](https://delta.example/) - Writes changelogs for module releases.")
+        for body, expected in (("I maintain beta.", 1), ("I maintain beta and delta.example.", 0)):
+            with self.subTest(body=body):
+                self.assertEqual(rules(review(add(lines), body)).count("unmentioned"), expected)
+
+    def test_shortened_link(self):
+        self.assertEqual(rules(review(add("- [beta](https://bit.ly/beta) - Prints which modules a change affects."))), ["tracking-url"])
+
+    def test_maintainers_do_not_decide_on_their_own_submission(self):
+        head = add("- [beta](https://github.com/example/beta) - Prints which modules a change affects.")
+        for association, expected in (("COLLABORATOR", ["maintainer"]), ("FIRST_TIME_CONTRIBUTOR", []), (None, [])):
+            with self.subTest(association=association):
+                record = assess({"author": "someone", "body": BODY, "association": association}, BASE, head)
+                self.assertEqual(rules(record), expected)
+
+    def test_kinds_of_project(self):
+        for line, section, expected in (
+            ("[terraform-provider-cup](https://github.com/example/x) - Manages cups.", "Community providers", ["Provider"]),
+            ("[vpc](https://github.com/example/vpc) - Reusable VPC.", "Community Modules", ["Module"]),
+            ("[course](https://course.example) - Lessons with AI hints.", "Learning and Studying", ["Learning resource"]),
+            ("[beta](https://github.com/example/beta) - Formats files.", "Tools", ["Developer tool"]),
+            ("[beta](https://github.com/example/beta) - Lints files in the editor.", "VS Code Extensions",
+             ["Editor extension", "Security and policy"]),
+            ("[beta](https://beta.example) - Draws a plan as a diagram.", "Tools",
+             ["Hosted or commercial service", "Visualization"]),
+            ("[beta](https://github.com/example/beta) - MCP server that estimates costs.", "Tools", ["Cost", "AI-assisted"]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(lenses(section, line[1:line.index("]")], line[line.index("(") + 1:line.index(")")], line), expected)
 
     def test_page_with_its_own_name_is_fine(self):
         for line in ("- [State locks](https://beta-academy.example/errors/state-lock) - Explains how to clear a state lock.",
@@ -134,6 +178,11 @@ class ChangeTests(unittest.TestCase):
         record = self.assert_changes(BASE, [], [], body="")
         self.assertIn("already has this change", record["next"]["action"])
         self.assertIn("Merging this changes nothing.", record["gaps"])
+
+
+class QuestionTests(unittest.TestCase):
+    def test_every_check_answers_one_question(self):
+        self.assertEqual(sorted(name for names in QUESTIONS.values() for name in names), sorted(ENTRY_CHECKS))
 
 
 class FileTests(unittest.TestCase):

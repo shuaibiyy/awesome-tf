@@ -35,13 +35,14 @@ README = """# List
 HOSTILE = ("- [beta](https://github.com/example/beta) - Prints </details><script>alert(1)</script> | "
            "[click](javascript:alert(1)) @everyone for each module.")
 REPOSITORY = {"state": "ok", "name": "example/beta", "archived": False, "license": "MIT", "pushed": "2026-01-01T00:00:00Z",
-              "commit": "d" * 40, "stars": 1, "releases": [], "readme": "# Beta\n\n## Install\n\n```\nterraform plan\n```\n",
+              "commit": "d" * 40, "stars": 1, "fork": None, "releases": [], "readme": "# Beta\n\n## Install\n\n```\nterraform plan\n```\n",
               "readme_path": "README.md", "files": 3, "tests": 1, "terraform_files": 0, "examples": 0, "workflows": 0,
               "resources": []}
 PAGE = {"state": "ok", "final": "https://site.example/tool", "title": "Tool", "mentions": 2, "length": 900,
         "dated": None, "repositories": [], "documentation": None}
 DECISION = {"outcome": "accept", "recommendation": "Include it.", "action": "Merge.", "for": "Fills a gap.",
-            "against": "It is new.", "checks": {"purpose": {"status": "verified", "reason": "Lists changed modules."}}}
+            "against": "It is new.", "checks": {name: {"status": "verified", "reason": reason} for name, reason in (
+                ("purpose", "Lists changed modules."), ("value", "Nothing else does."), ("usability", "Ran it."))}}
 GREEN = {"check": {"state": "success", "url": "", "created": ""}}
 
 
@@ -118,7 +119,7 @@ class Backlog(unittest.TestCase):
         self.git("update-ref", f"refs/pull/{number}/head", head)
         self.git("checkout", "-q", "master")
         self.pulls[str(number)] = {
-            "number": number, "title": "Add an entry", "body": body, "isDraft": False, "headRefOid": head,
+            "number": number, "title": "Add beta and gamma", "body": body, "isDraft": False, "headRefOid": head,
             "url": f"https://github.com/example/list/pull/{number}", "createdAt": "2026-01-01T00:00:00Z",
             "author": {"login": "someone", "__typename": "User"}, "reviews": {"nodes": []}}
 
@@ -287,6 +288,39 @@ class EvidenceTests(Backlog):
                                       {**REPOSITORY, "name": f"example/beta{len(text)}", **change})["maintenance"]
                 self.assertEqual(result["status"], status)
                 self.assertIn(text, result["reason"])
+
+    def test_what_a_readme_says_about_the_project_itself(self):
+        for number, (text, status) in enumerate((
+                ("> [!IMPORTANT]\n> This repository is no longer maintained.", CONCERN), ("# DEPRECATED\n", CONCERN),
+                ("> beta is no longer being actively developed.", CONCERN),
+                ("This Terraform provider has been deprecated in favor of another one.", CONCERN),
+                ("driftctl is great, but it is no longer maintained.", VERIFIED),  # about another project
+                ("- Warn about deprecated syntax, unused declarations.", VERIFIED),
+                ("The old flags are not supported.", VERIFIED))):
+            with self.subTest(text=text):
+                name = f"example/said{number}"
+                result = self.inspect(f"https://github.com/{name}", {**REPOSITORY, "name": name, "readme": text})
+                self.assertEqual(result["maintenance"]["status"], status)
+
+    def test_license_fork_and_services(self):
+        result = self.inspect("https://github.com/example/copy", {
+            **REPOSITORY, "name": "example/copy", "license": None, "fork": "example/alpha", "readme": "Asks OpenAI."})
+        self.assertIn("No license was detected", result["safety"]["reason"])
+        self.assertIn("names OpenAI", result["safety"]["reason"])
+        self.assertEqual((result["value"]["status"], result["value"]["facts"]), (CONCERN, {"fork": "example/alpha"}))
+
+    def test_where_a_hosted_tool_sends_data(self):
+        for number, (body, section, expected) in enumerate((
+                ("Runs in your browser. Pricing", "Tools", "Check that it holds"), ("Privacy Policy", "Tools", "has a privacy"),
+                ("Paste your plan.", "Tools", "does not say"), ("Paste your plan.", "Learning and Studying", None))):
+            url = f"https://site.example/data{number}"
+            with patch.object(review_prs, "fetch_page", return_value=(200, url, body)):
+                facts = Backlog.original_page_facts(url)
+            with self.subTest(body=body, section=section):
+                result = self.inspect(url, facts, section=section)
+                self.assertEqual("safety" in result, expected is not None)
+                self.assertIn(expected or "", result.get("safety", {}).get("reason", ""))
+                self.assertEqual("mentions prices" in result["disclosure"]["reason"], "Pricing" in body)
 
     def test_missing_and_unreadable_are_different(self):
         for number, (facts, error, status) in enumerate((
@@ -535,7 +569,7 @@ class GitHubTests(unittest.TestCase):
 
     def project(self, commit="a" * 40, **changes):
         empty = {f"readme{index}": None for index in range(len(review_prs.READMES))}
-        return {"nameWithOwner": "example/beta", "isArchived": False, "stargazerCount": 1, "pushedAt": "2026-01-01T00:00:00Z",
+        return {"nameWithOwner": "example/beta", "isFork": False, "parent": None, "isArchived": False, "stargazerCount": 1, "pushedAt": "2026-01-01T00:00:00Z",
                 "licenseInfo": {"spdxId": "MIT"}, "defaultBranchRef": {"target": {"oid": commit}}, "releases": {"nodes": []},
                 **empty, "readme1": {"text": "# Beta"}, **changes}
 
@@ -603,14 +637,15 @@ class DecisionTests(Backlog):
                             "new evidence about disclosure of beta (prompts: none → monetization)")
 
     def test_evidence_changes_while_every_status_stays_the_same(self):
-        for change, text in (({"license": "BUSL-1.1"}, "license: MIT → BUSL-1.1"),
-                             ({"releases": [{"tag": "v2.0.0", "date": "2026-02-02", "assets": 0}]}, "release line: 1 → 2")):
+        for change, text in (({"license": "BUSL-1.1"}, "safety of beta (license: MIT → BUSL-1.1)"),
+                             ({"releases": [{"tag": "v2.0.0", "date": "2026-02-02", "assets": 0}]},
+                              "maintenance of beta (release line: 1 → 2)")):
             with self.subTest(change=change):
                 self.repository = {**REPOSITORY, "releases": [{"tag": "v1.4.0", "date": "2026-01-01", "assets": 0}]}
                 self.decided()
                 before = json.loads((self.data / "records.json").read_text())["1"]["items"][0]["inspected"]
                 self.repository.update(change)
-                record = self.assert_flagged(f"new evidence about maintenance of beta ({text})", refresh=True)
+                record = self.assert_flagged(f"new evidence about {text}", refresh=True)
                 self.assertEqual({name: check["status"] for name, check in before.items()},
                                  {name: check["status"] for name, check in record["items"][0]["inspected"].items()})
 
@@ -697,6 +732,14 @@ class DecisionTests(Backlog):
             record = self.review(refresh=True)["1"]
         self.assertIn("registries: terraform, opentofu → none", " ".join(record["reconsider"]))
 
+    def test_prices_that_appear_later(self):
+        page = {**PAGE, "data": "silent", "prices": False}
+        with patch.object(review_prs, "page_facts", side_effect=lambda _: dict(page)):
+            self.decided("- [beta](https://beta.example) - Prints which modules a change affects.")
+            page["prices"] = True
+            record = self.assert_flagged("new evidence about disclosure of beta (prices: no → yes)", refresh=True)
+        self.assertIn("mentions prices", record["items"][0]["checks"]["disclosure"]["reason"])
+
     def test_formatting_and_neighbors_on_master(self):
         self.decided()
         self.commit({"README.md": README.replace("- [alpha](https://github.com/example/alpha) - Formats",
@@ -739,7 +782,7 @@ class DecisionTests(Backlog):
     def test_two_links_into_one_page(self):
         lines = [f"- [{name}](https://site.example/tool#{name}) - {text}" for name, text in (
             ("beta", "Prints which modules a change affects."), ("gamma", "Draws a plan as a tree."))]
-        entries = {name: {"outcome": "accept"} for name in ("beta", "gamma")}
+        entries = {name: {"outcome": "accept", "checks": DECISION["checks"]} for name in ("beta", "gamma")}
         self.decided(*lines, entries=entries)
         self.assertIn("same name", review_decisions.invalid(DECISION, self.twins()))
 
@@ -768,8 +811,8 @@ class DecisionTests(Backlog):
         self.assert_flagged("the listed entry for github.com/example/alpha was removed")
 
     def test_one_of_two_entries_changes(self):
-        entries = {name: {"outcome": "accept", "checks": {"value": {"status": "verified", "reason": f"{name} is useful."}}}
-                   for name in ("beta", "gamma")}
+        entries = {name: {"outcome": "accept", "checks": {
+            **DECISION["checks"], "value": {"status": "verified", "reason": f"{name} is useful."}}} for name in ("beta", "gamma")}
         self.decided(self.BETA, self.GAMMA, entries=entries)
         self.open(1, self.entry("\n".join([self.BETA, self.GAMMA.replace("Draws", "Prints")])))
         beta, gamma = self.assert_flagged("the proposed text or files for gamma changed")["items"]
@@ -847,6 +890,7 @@ class DecisionTests(Backlog):
         path = self.data / "decisions.json"
         before = path.read_text()
         full = ["1", "--decide", "accept", "--action", "Merge.", *(
+            part for name in ("purpose", "value", "usability") for part in ("--answer", f"{name}=x")), *(
             part for field in ("recommendation", "for", "against") for part in ("--set", f"{field}=x"))]
         self.assertIn("missing against", self.command(*full[:-2]))
         self.assertIn("compared with 9", self.command(*full, "--compared", "9"))
@@ -854,6 +898,23 @@ class DecisionTests(Backlog):
         self.assertEqual(path.read_text(), before)
         self.assertEqual(self.command(*full), "")
         self.assertEqual(json.loads(path.read_text())["1"]["recommendation"], "x")
+
+    def test_answers_belong_to_one_project(self):
+        self.open(1, self.entry(f"{self.BETA}\n{self.GAMMA}"))
+        self.runs["1"] = GREEN
+        self.review()
+        said = [part for field in ("recommendation", "for", "against") for part in ("--set", f"{field}=x")]
+        both = [part for name in ("beta", "gamma") for part in ("--entry", f"{name}=accept")]
+        shared = [part for name in ("purpose", "value", "usability") for part in ("--answer", f"{name}=beta lists modules")]
+        own = [part for project in ("beta", "gamma") for name in ("purpose", "value", "usability")
+               for part in ("--answer", f"{project}:{name}={project} does this")]
+        start = ["1", "--decide", "accept", "--action", "Merge.", *said, *both]
+        self.assertIn("beta is accepted, but nobody has answered", self.command(*start, *shared))
+        self.assertEqual(self.command(*start, *own), "")
+        self.assertEqual(self.command("1", "--confirm", "Yes.", "--entry", "beta=accept"), "")
+        record = self.review()["1"]
+        self.assertEqual(record["blockers"], ["ready"])
+        self.assertEqual([item["checks"]["value"]["reason"] for item in record["items"]], ["beta does this", "gamma does this"])
 
     def test_unusable_decision_does_not_stop_the_run(self):
         self.open(1, self.entry(self.BETA))
@@ -929,6 +990,16 @@ class DecisionTests(Backlog):
             with self.subTest(change=change):
                 self.assertIn(lacking, review_decisions.invalid({**DECISION, **change}))
         self.assertIsNone(review_decisions.invalid(DECISION))
+
+    def test_acceptance_needs_the_central_questions_answered(self):
+        self.open(1, self.entry(self.BETA))
+        record = self.review()["1"]
+        self.assertIsNone(review_decisions.invalid(DECISION, record))
+        some = {"purpose": DECISION["checks"]["purpose"]}
+        self.assertIn("nobody has answered: value", review_decisions.invalid({**DECISION, "checks": some}, record))
+        record["items"][0]["inspected"]["value"]["status"] = CONCERN  # a doubt of the script is not an answer
+        self.assertIn("nobody has answered: value", review_decisions.invalid({**DECISION, "checks": some}, record))
+        self.assertIsNone(review_decisions.invalid({**DECISION, "checks": some, "outcome": "decline", "change": "x"}, record))
 
     def test_every_entry_needs_its_own_outcome(self):
         self.open(1, self.entry(f"{self.BETA}\n{self.GAMMA}"))

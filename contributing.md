@@ -11,6 +11,12 @@
 
 * Self-submissions and commercial projects are welcome. Disclose any material affiliation in the PR: maintaining the project, working for the organization, or being compensated to promote it.
 * Include the canonical HTTPS project/product URL, documentation, and source repository if available. Open source is not required. Briefly explain its Terraform use case and provide a usage example, demo, or other evidence of current availability if the links alone are insufficient.
+* Say what the project adds that the closest entry does not. Working well is not enough on its own: an entry should help someone who uses Terraform or OpenTofu choose it over what is already listed.
+* Submit one project per pull request. If several belong together, name each of them in the description.
+* Tell us what a reviewer cannot see from the link:
+  * a hosted tool: how to try it, what it costs, and what happens to state, plans and credentials
+  * a security, cost or diagram tool: what it cannot detect, estimate or draw
+  * an AI tool: a Terraform example that someone can repeat, and what is sent to which service
 * Use a neutral, factual description in the appropriate category. Avoid marketing slogans. A landing page without substantive project information may be declined. Check for existing entries, including other names for the same product; explain why a separate entry is useful.
 * Check the links yourself. If automated access is blocked, explain how a reviewer can verify the resource. A checker failure or temporary outage alone does not establish deception.
 * If a maintainer asks for a change, reply within 60 days, even if only to say that you need more time. After that we may close the pull request. You are welcome to ask us to reopen it, or to send a new one, at any time.

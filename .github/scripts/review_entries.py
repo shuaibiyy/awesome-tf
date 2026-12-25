@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from review_model import (
     CHECKLIST, CLAIM, CONCERN, FILE_CHECKS, INSPECTED, NOT_APPLICABLE, SCHEMA, TESTED, UNKNOWN, VERIFIED, Corpus,
-    check, code_span, digest, kind_of)
+    LENSES, check, code_span, digest, kind_of, lenses)
 
 MARKER = ":heavy_dollar_sign:"
 ENTRY = re.compile(
@@ -22,6 +22,9 @@ URL = re.compile(r"https?://(?:[^()\s<>\"]|\([^()\s]*\))+")
 TRACKING = re.compile(
     r"utm_\w+|gclid|fbclid|msclkid|mc_[ce]id|ref|ref_src|referrer|src|source|via|"
     r"aff|affiliate(?:_id)?|partner|campaign", re.I)
+
+SHORTENERS = {"bit.ly", "t.co", "goo.gl", "tinyurl.com", "ow.ly", "lnkd.in", "amzn.to", "buff.ly", "rebrand.ly", "cutt.ly"}
+MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 TEMPLATE_LABEL = re.compile(
     r"affiliation \(maintainer, employer, paid promotion, other relationship, or none\)", re.I)
@@ -64,10 +67,12 @@ SAFEGUARD = re.compile(r"^(?:\.github/|lychee\.toml$|\.typos\.toml$)")
 # What a reviewer should do about each prompt. Fixed text, so it is safe to render anywhere.
 ADVICE = {
     "affiliation": "Ask the author to state their affiliation, or that they have none.",
+    "bundle": "Decide on each project separately. Ask for a split if they need different answers.",
     "changed-description": "Check the new wording against the project. The link check cannot.",
     "changed-link": "Confirm the new link is the same project.",
     "comparative": "Check the claim about another project, or ask for neutral wording.",
     "duplicate": "Keep one entry, or ask why both are useful.",
+    "maintainer": "Someone who does not maintain this list with the author has to decide.",
     "monetization": "Find out what is paid, then decide whether the paid marker fits.",
     "promotional": "Suggest a neutral, factual description.",
     "same-name": "Confirm the entries are different projects.",
@@ -75,12 +80,13 @@ ADVICE = {
     "site-name": "Name the page the link opens, not the whole site.",
     "thin": "Ask what the reader can do with it.",
     "tracking-url": "Ask for the canonical URL.",
+    "unmentioned": "Ask why it is part of this pull request, and check that it is not listed already.",
 }
 
 # The check each prompt belongs to, so that a new prompt reopens the right answer.
 RULES = {
-    "purpose": {"thin"}, "value": {"duplicate"}, "accuracy": {"changed-description", "promotional", "comparative"},
-    "maintenance": {"changed-link"}, "disclosure": {"affiliation", "monetization"},
+    "purpose": {"thin"}, "value": {"duplicate", "unmentioned"}, "accuracy": {"changed-description", "promotional", "comparative"},
+    "maintenance": {"changed-link"}, "disclosure": {"affiliation", "maintainer", "monetization"}, "safety": set(),
     "placement": {"tracking-url", "same-name", "section", "site-name"}, "usability": set(),
 }
 
@@ -214,6 +220,8 @@ def review_entries(base_markdown, head_markdown):
                 findings.append(Finding("tracking-url", entry.line,
                                         f"{url} has a possible tracking parameter ({', '.join(names)}). "
                                         "Prefer the canonical URL."))
+            elif url not in known_urls and urlsplit(url).netloc.lower().removeprefix("www.") in SHORTENERS:
+                findings.append(Finding("tracking-url", entry.line, f"{url} hides where it leads. Prefer the canonical URL."))
     return [change.entry for change in changes if change.kind == "added"], findings
 
 
@@ -268,12 +276,20 @@ def cost_terms(added, body):
     return "Cost and access terms were not checked."
 
 
-def review_submission(added, body, author):
+def review_submission(added, body, author, title="", association=""):
     """Compare new entries with what the pull request description says about them."""
     body = TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))
     findings = []
     if not added:
         return findings
+    if len(added) > 1:
+        findings.append(Finding("bundle", added[0].line, f"The pull request adds {len(added)} projects."))
+        said = f"{title}\n{body}".casefold()
+        findings += [Finding("unmentioned", entry.line, f"\"{entry.name}\" is added, but the title and description do not name it.")
+                     for entry in added if said.strip() and entry.name.casefold() not in said
+                     and (identity(entry.url)[1].strip("/").rpartition("/")[2] or identity(entry.url)[0]).casefold() not in said]
+    if association in MAINTAINERS:
+        findings.append(Finding("maintainer", added[0].line, f"{author} can merge pull requests here."))
     if not STATED.search(body):
         findings.append(Finding("affiliation", added[0].line,
                                 "The description does not seem to state an affiliation, or that there is none."))
@@ -298,7 +314,7 @@ def entry_checks(change, rules, terms, links, inspected, conflict):
     """
     kind = change.kind
     if kind in {"moved", "removed"}:
-        checks = dict.fromkeys(("purpose", "value", "usability", "accuracy", "maintenance", "disclosure"),
+        checks = dict.fromkeys(("purpose", "value", "usability", "accuracy", "maintenance", "safety", "disclosure"),
                                check(NOT_APPLICABLE, "The entry's text did not change."))
         if kind == "removed":
             checks = dict.fromkeys(checks, check(NOT_APPLICABLE, "The entry is being removed."))
@@ -310,9 +326,11 @@ def entry_checks(change, rules, terms, links, inspected, conflict):
         "purpose": check(CONCERN, "The description does not say what the reader can do with it.", INSPECTED)
         if "thin" in rules else check(UNKNOWN, "No reviewer has recorded who this helps, and how."),
         "value": check(CONCERN, "The same project may be listed already.", INSPECTED)
-        if "duplicate" in rules else check(UNKNOWN, "No reviewer has compared it with the closest entries."),
+        if "duplicate" in rules else check(CONCERN, ADVICE["unmentioned"], INSPECTED)
+        if "unmentioned" in rules else check(UNKNOWN, "No reviewer has compared it with the closest entries."),
         "usability": check(UNKNOWN, "The project was not opened in this run."),
         "maintenance": check(UNKNOWN, "The project was not opened in this run."),
+        "safety": check(UNKNOWN, "The project was not opened in this run."),
     }
     checks.update({name: result for name, result in inspected.items() if checks.get(name, {}).get("status") != CONCERN})
     if wording := rules & {"changed-description", "promotional", "comparative"}:
@@ -324,12 +342,13 @@ def entry_checks(change, rules, terms, links, inspected, conflict):
         checks.setdefault("accuracy", check(UNKNOWN, "No reviewer has compared the claims with the project."))
     if "changed-link" in rules:
         checks["maintenance"] = check(CONCERN, ADVICE["changed-link"], INSPECTED)
-    if asked := rules & {"affiliation", "monetization"}:
+    if asked := rules & RULES["disclosure"]:
         checks["disclosure"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(asked)), INSPECTED)
     elif kind != "added":
         checks["disclosure"] = check(NOT_APPLICABLE, "No new project is submitted.")
     elif terms:
-        checks["disclosure"] = check(UNKNOWN, f"An affiliation is stated. {terms}", CLAIM)
+        price = inspected.get("disclosure", {}).get("reason", "")
+        checks["disclosure"] = check(UNKNOWN, f"An affiliation is stated. {price or terms}", CLAIM)
     else:
         checks["disclosure"] = check(UNKNOWN, "The affiliation could not be read.")
     if asked := rules & {"tracking-url", "same-name", "section", "site-name"}:
@@ -458,11 +477,12 @@ def assess(submission, base_markdown, head_markdown, changes=None, *, conflict=F
     findings += review_wording(compared, {entry.section for entry in head})
     body = submission.get("body") or ""
     if not submission.get("bot"):
-        findings += review_submission(added, body, submission["author"])
+        findings += review_submission(added, body, submission["author"], submission.get("title") or "",
+                                      submission.get("association") or "")
     clean = TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))
     terms = cost_terms(added, clean) if STATED.search(clean) else None
     # Submission-wide findings are attached to the first new entry but apply to all of them.
-    shared = {finding.rule for finding in findings if finding.rule in {"affiliation", "monetization"}}
+    shared = {finding.rule for finding in findings if finding.rule in RULES["disclosure"]}
     master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, section=entry.section,
                          where=f"line {entry.line}") for entry in base)
     pulls = None if rivals is None else Corpus(rivals)
@@ -478,6 +498,7 @@ def assess(submission, base_markdown, head_markdown, changes=None, *, conflict=F
             "section": entry.section, "text": entry.text,
             "was": {"text": old.text, "section": old.section, "line": old.line} if old else None,
             "kind": kind_of(entry.section, entry.name, entry.url),
+            "lenses": lenses(entry.section, entry.name, entry.url, entry.text) if change.kind == "added" else [],
             "closest": None if change.kind in {"moved", "removed"} else {
                 "master": master.closest(entry, lambda item: identity(item["url"]) in own),
                 "pulls": pulls and pulls.closest(entry, lambda item: False),
@@ -524,6 +545,8 @@ def summarize(record):
             near = ", ".join(f"{code_span(other['name'], 'entry')} ({other['where']})"
                              for other in item["closest"]["master"])
             lines += ["", f"Closest on master: {near or 'no match found'}."]
+        if kinds := item.get("lenses"):
+            lines += ["", *(f"- {kind}: {LENSES[kind]}" for kind in kinds)]
         lines.append("")
     if counts:
         lines += ["Entry review prompts: " + ", ".join(f"{rule} {count}" for rule, count in sorted(counts.items()))
@@ -563,6 +586,7 @@ def main():
         "number": pull_request.get("number"), "title": pull_request.get("title"),
         "url": pull_request.get("html_url"), "draft": pull_request.get("draft"),
         "body": pull_request["body"], "author": user["login"], "bot": user.get("type") == "Bot",
+        "association": pull_request.get("author_association"),
         "base": args.base, "head": pull_request.get("head", {}).get("sha"), "merge": args.head,
     }, base, head, changed_files(git, args.base, args.head), links=outcome and {"status": outcome, "failures": [], "review": []})
     for finding in record["findings"]:
