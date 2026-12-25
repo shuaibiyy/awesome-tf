@@ -7,7 +7,7 @@ based on with what is true now, names what differs, and works out what has to ha
 from datetime import date, datetime, timedelta
 
 from review_entries import identity
-from review_model import CHECKLIST, INSPECTED, UNKNOWN, digest
+from review_model import ANSWERED, CHECKLIST, CONCERN, INSPECTED, UNKNOWN, digest
 
 FORMAT = 2  # shape of a decision and of its pin; older ones are converted when they are read
 OVERLAP = 0.4  # similarity from which a newer submission is worth a second look
@@ -86,7 +86,21 @@ def invalid(decision, record=None):
         allowed = ("accept",) if outcome == "accept" else ("accept", "edits")
         if worse := [name for name, entry in entries.items() if entry.get("outcome", outcome) not in allowed]:
             return f"{', '.join(worse)} cannot be merged, so the pull request cannot either"
+        for item in projects or []:
+            answers = answers_for(item, record, decision)
+            # A script may confirm something, but what it doubts or does not know needs a person.
+            if item["change"] == "added" and (open_ := [name for name in ANSWERED if answers.get(
+                    name, {"status": item["inspected"][name]["status"].replace(CONCERN, UNKNOWN)})["status"] == UNKNOWN]):
+                return f"{item['name']} is accepted, but nobody has answered: {', '.join(open_)}"
     return None
+
+
+def answers_for(item, record, decision):
+    """Return the recorded answers for one item. What was found about one project says nothing about another."""
+    shared = decision.get("checks", {})
+    if sum(other["change"] == "added" for other in record["items"]) > 1:
+        shared = {name: answer for name, answer in shared.items() if name == "disclosure"}
+    return {**shared, **decision.get("entries", {}).get(item["name"], {}).get("checks", {})}
 
 
 def key_of(url):
@@ -248,9 +262,8 @@ def apply(record, records, decision, listed, earlier=None):
         record["reconsider"], affected = reconsider(record, records, decision, listed, earlier)
         old = decision["reviewed"].get("format") != FORMAT
         for item in record["items"]:
-            own = decision.get("entries", {}).get(item["name"], {}).get("checks", {})
             changed = affected.get(item_key(item), ()) if not old else None
-            for name, answer in {**decision.get("checks", {}), **own}.items():
+            for name, answer in answers_for(item, record, decision).items():
                 if name not in item["checks"]:
                     continue
                 answer = {"evidence": [], "basis": INSPECTED, **answer}

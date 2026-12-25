@@ -31,7 +31,7 @@ import urllib.request
 from urllib.parse import urljoin, urlsplit
 
 import check_new_links
-from review_entries import assess, changed_files, compare, parse
+from review_entries import MARKER, assess, changed_files, compare, parse
 from review_model import (
     CHECKLIST, CONCERN, DOCUMENTED, INSPECTED, SCHEMA, UNKNOWN, VERIFIED, check, digest, kind_of, problems,
     source, words)
@@ -57,13 +57,29 @@ MANAGED = {name: re.compile(pattern) for name, pattern in {
     "databases": r"database|db|sql|postgres", "monitors": r"monitor|check", "status pages": r"page",
     "maintenance windows": r"maintenance|window", "incidents": r"incident", "certificates": r"cert",
     "backups": r"backup|snapshot", "pipelines": r"pipeline"}.items()}
+# Only what a project says about itself: many descriptions mention other tools that were abandoned.
+ITSELF = r"(?:this|the|our) (?:\w+ ){0,2}(?:project|repo(?:sitory)?|tool|provider|module|plugin|package|library|extension)"
+OVER = r"no longer (?:\w+ ){0,2}(?:maintained|developed|supported)"
+ABANDONED = re.compile(
+    rf"\b{ITSELF}\b[^.\n]{{0,60}}\b(?:deprecated|archived|retired|abandoned|unmaintained|discontinued|superseded|{OVER})\b|"
+    r"^\W*(?:deprecated|deprecation notice|unmaintained|end of life)\b\W|"
+    r"^[^\w\n]*[\w-]+ is no longer (?:being |actively ){1,2}(?:maintained|developed)\b", re.I | re.M)
+AI_SERVICE = re.compile(r"\b(?:OpenAI|Anthropic|Claude|ChatGPT|GPT-\d|Gemini|Bedrock|LLMs?)\b")
+# What a page says about the files and accounts it is given: a promise, or only a policy.
+PROMISE = re.compile(
+    r"\b(?:in|within|inside) (?:your|the) (?:own )?browser\b|\bclient[- ]side\b|\bself-host\w*\b|"
+    r"\bnever (?:leaves?|sent|uploaded|stored?|transmit\w*)\b|"
+    r"\b(?:not|no|without|nothing(?: is)?) (?:is |are |ever )?(?:uploaded|stored|sent|transmitted)\b|"
+    r"\b(?:don['’]t|do not|does not) (?:store|upload|send|keep)\b", re.I)
+POLICY = re.compile(r"\bprivacy (?:policy|notice)\b|\bsoc ?2\b|\bdata (?:processing|protection|security)\b", re.I)
+PRICES = re.compile(r"\bpricing\b|\bfree (?:plan|tier|trial)\b|[$€£]\d+(?:\.\d\d)?(?: ?/| per| one-time)", re.I)
 PART_OF = re.compile(r"\b(\d{1,6}) (?:of|out of) (?:the |its |all )?(\d{1,6})\b")
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 DOCUMENTATION = re.compile(r"\b(?:docs?|documentation|guides?|reference)\b", re.I)
 
 PULLS = """query($owner:String!,$name:String!,$after:String){rateLimit{cost} repository(owner:$owner,name:$name){
 pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
-pageInfo{hasNextPage endCursor} nodes{number title body url isDraft createdAt updatedAt headRefOid
+pageInfo{hasNextPage endCursor} nodes{number title body url isDraft createdAt updatedAt headRefOid authorAssociation
 author{login __typename} reviews(last:20){nodes{author{login __typename} authorAssociation state submittedAt commit{oid}}}
 comments(last:20){nodes{author{login __typename} authorAssociation createdAt}}
 timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
@@ -72,7 +88,7 @@ workflowRun{event url createdAt updatedAt workflow{name}}}}}}}}}}}"""
 
 # GitHub's own order of preference is .github, the root, then docs. Other names need a REST call.
 READMES = (".github/README.md", "README.md", "readme.md", "Readme.md", "README.rst", "README", "docs/README.md")
-PROJECT = """repository(owner:%s,name:%s){nameWithOwner isArchived stargazerCount pushedAt licenseInfo{spdxId}
+PROJECT = """repository(owner:%s,name:%s){nameWithOwner isFork parent{nameWithOwner} isArchived stargazerCount pushedAt licenseInfo{spdxId}
 defaultBranchRef{target{oid}} releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
 tagName publishedAt isDraft releaseAssets{totalCount}}} """ + " ".join(
     f'readme{index}:object(expression:"HEAD:{path}"){{... on Blob{{text}}}}' for index, path in enumerate(READMES)) + "}"
@@ -248,6 +264,7 @@ def project_facts(slug, repo, store):
         raise Unavailable(f"the files of {slug} could not be listed")
     return {
         "state": "ok", "name": repo["nameWithOwner"], "archived": repo["isArchived"],
+        "fork": (repo["parent"] or {}).get("nameWithOwner") if repo["isFork"] else None,
         "license": (repo["licenseInfo"] or {}).get("spdxId"), "pushed": repo["pushedAt"] or "",
         "commit": commit, "stars": repo["stargazerCount"],
         "releases": [{"tag": item["tagName"], "date": item["publishedAt"], "assets": item["releaseAssets"]["totalCount"]}
@@ -414,6 +431,8 @@ def page_facts(url):
     repositories = re.findall(r"https://github\.com/([\w.-]+/[\w.-]+)", body)
     return {"state": "ok", "final": final, "title": title_of(body),
             "mentions": mentions(text), "length": len(text),
+            "data": "says" if PROMISE.search(text) else "policy" if POLICY.search(text) else "silent",
+            "prices": bool(PRICES.search(text)),
             "dated": max((date for found in dates for date in found if date and date <= today), default=None),
             "repositories": sorted({slug.removesuffix(".git") for slug in repositories})[:20],
             "documentation": documentation(final, body)}
@@ -488,7 +507,12 @@ class Inspector:
             if inside["value"]["state"] == "unavailable":
                 return {"maintenance": self.upkeep(slug, facts, seen),
                         "usability": check(UNKNOWN, "The linked path could not be read. That says nothing about the project.")}
-        result = {"maintenance": self.upkeep(slug, facts, seen)}
+        result = {"maintenance": self.upkeep(slug, facts, seen), "safety": self.terms(facts, seen, home)}
+        if "fork" in facts:
+            copy = {"fork": facts["fork"]}
+            result["value"] = check(CONCERN, f"The repository is a fork of {facts['fork']}. Find out what it adds.", INSPECTED,
+                                    [source(home, seen)], copy) if facts["fork"] else \
+                check(UNKNOWN, "No reviewer has compared it with the closest entries.", facts=copy)
         if readme is None:
             result["usability"] = check(UNKNOWN, "The linked path has no document that could be read. Open it.", INSPECTED,
                                         [source(entry.url, seen)], {"found": True, "document": False})
@@ -508,6 +532,16 @@ class Inspector:
         else:
             result["accuracy"] = check(UNKNOWN, "No reviewer has compared the claims with the project.", facts=found)
         return result
+
+    @staticmethod
+    def terms(facts, seen, home):
+        """Report the license and any AI service in the README. What a project runs has to be read."""
+        services = sorted({name for name in AI_SERVICE.findall(facts["readme"])})
+        text = f"License {facts['license']}." if facts["license"] else "No license was detected, so reuse may not be allowed."
+        if services:
+            text += f" The README names {', '.join(services[:3])}. Find out what is sent."
+        return check(UNKNOWN, f"{text} No reviewer has recorded what it runs, reads or sends.", INSPECTED,
+                     [source(home, seen)], {"license": facts["license"], "names an AI service": bool(services)})
 
     def document(self, slug, path):
         """Read what a link inside a repository points at: /tree/<revision>/<path> or /blob/..."""
@@ -559,13 +593,17 @@ class Inspector:
         state = "; ".join([f"latest release {latest['tag']}" if latest else "no releases",
                            f"{facts['tests']} test files", f"license {facts['license'] or 'not detected'}"])
         major = latest and re.search(r"\d+", latest["tag"])
-        found = {"found": True, "home": facts["name"].lower(), "archived": facts["archived"], "license": facts["license"],
+        found = {"found": True, "home": facts["name"].lower(), "archived": facts["archived"],
                  "release line": major[0] if major else "other" if latest else None}
         if facts["name"].lower() != slug.lower():
             return check(CONCERN, f"The repository moved to {facts['name']}.", INSPECTED,
                          [source(f"https://github.com/{facts['name']}", seen, note)], found)
         if facts["archived"]:
             return check(CONCERN, "The repository is archived.", INSPECTED, [source(home, seen, note)], found)
+        found["says it is abandoned"] = bool(ABANDONED.search(facts["readme"][:4000]))
+        if found["says it is abandoned"]:
+            return check(CONCERN, "The README seems to say that the project is no longer maintained.", DOCUMENTED,
+                         [source(home, seen, note)], found)
         return check(VERIFIED, f"{prefix}Not archived or moved; {state}.", INSPECTED, [source(home, seen, note)], found)
 
     def usability(self, slug, facts, seen):
@@ -635,8 +673,21 @@ class Inspector:
         else:
             usability = check(UNKNOWN, "No public documentation about its Terraform support was found from this page. "
                               "Try it to confirm that it works.", INSPECTED, evidence, covered)
-        return {"maintenance": self.page_upkeep(entry, facts, seen, evidence), "usability": usability,
-                "purpose": self.relevance(facts["mentions"], facts["length"], "page", evidence)}
+        result = {"maintenance": self.page_upkeep(entry, facts, seen, evidence), "usability": usability,
+                  "purpose": self.relevance(facts["mentions"], facts["length"], "page", evidence)}
+        kind = kind_of(entry.section, entry.name, entry.url)
+        if "data" in facts:  # read since the reader looks for this
+            said = {"says": "The page says something about where files or data go. Check that it holds.",
+                    "policy": "The page has a privacy or security policy, but does not say what happens to state, plans or "
+                              "credentials.",
+                    "silent": "The page does not say what happens to the files or accounts it is given."}[facts["data"]]
+            if kind in ("tool", "platform"):  # a course is not given anything worth protecting
+                result["safety"] = check(UNKNOWN, said, DOCUMENTED, evidence, {"data handling": facts["data"]})
+            unmarked = facts["prices"] and MARKER not in entry.text
+            result["disclosure"] = check(UNKNOWN, "The page mentions prices, and the entry has no paid marker. "
+                                         "Find out which part is free." if unmarked else "", DOCUMENTED, evidence,
+                                         {"prices": facts["prices"]})
+        return result
 
     def page_upkeep(self, entry, facts, seen, evidence):
         def host(url):
@@ -1015,7 +1066,7 @@ class Review:
         author = pull["author"] or {"login": "ghost", "__typename": "User"}
         submission = {"number": pull["number"], "title": pull["title"], "url": pull["url"], "body": pull["body"],
                       "author": author["login"], "bot": author["__typename"] == "Bot", "draft": pull["isDraft"],
-                      "base": snapshot["base"], "head": pull["headRefOid"]}
+                      "association": pull.get("authorAssociation"), "base": snapshot["base"], "head": pull["headRefOid"]}
         rivals = [{"name": entry.name, "url": entry.url, "text": entry.text, "section": entry.section, "where": f"#{other}"}
                   for other, item in proposals.items() if item and other != number for entry in item["entries"]]
         if proposal:
@@ -1070,6 +1121,8 @@ def main():
     parser.add_argument("--set", action="append", default=[], metavar="FIELD=TEXT",
                         help="another decision field: recommendation, for, against, uncertain, change, question, "
                              "draft, suggested, hold, independent or revisit")
+    parser.add_argument("--answer", action="append", default=[], metavar="[PROJECT:]CHECK=TEXT",
+                        help="what you found for a check, such as purpose, value or usability")
     parser.add_argument("--entry", action="append", default=[], metavar="NAME=OUTCOME",
                         help="the outcome for one project of a pull request that adds several")
     parser.add_argument("--compared", nargs="+", type=int, metavar="NUMBER", help="open pull requests it was weighed against")
@@ -1088,15 +1141,27 @@ def main():
     if arguments.compared:
         fields["compared"] = arguments.compared
     changes = {}
+    answers = {}
+    for item in arguments.answer:
+        place, _, text = item.partition("=")
+        project, _, name = place.rpartition(":")
+        kept = fields.setdefault("entries", {}).setdefault(project, {}).setdefault("checks", {}) if project else answers
+        kept[name] = {"status": VERIFIED, "reason": text}
     if arguments.decide:
         changes = {str(arguments.numbers[0]): {"outcome": arguments.decide, "action": arguments.action, **fields}}
+        changes[str(arguments.numbers[0])]["checks"] = answers
     elif arguments.confirm:
         decisions, seen = review.decisions(), review.store.read("records.json", {})
         if missing := [number for number in arguments.numbers if str(number) not in decisions]:
             parser.error(f"no decision to confirm for {', '.join(map(str, missing))}")
         for number in map(str, arguments.numbers):
+            old = decisions[number].get("entries", {})
+            entries = {name: {**old.get(name, {}), **new, "checks": {**old.get(name, {}).get("checks", {}), **new.get("checks", {})}}
+                       for name, new in fields.get("entries", {}).items()}
             still = [other for other in decisions[number].get("compared", []) if str(other) in seen]
-            changes[number] = {**decisions[number], "compared": still, "confirmed": arguments.confirm, **fields}
+            changes[number] = {**decisions[number], "compared": still, "confirmed": arguments.confirm,
+                               "checks": {**decisions[number].get("checks", {}), **answers}, **fields,
+                               "entries": {**old, **entries}}
     if changes and (problem := review.replace(changes)):
         parser.error(problem)
     try:

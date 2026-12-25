@@ -9,7 +9,7 @@ from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from review_decisions import OUTCOMES, READINESS, UNDECIDED, inactive_from, uncertain
-from review_model import UNKNOWN, escape_markdown, tasks
+from review_model import LENSES, QUESTIONS, UNKNOWN, escape_markdown, tasks
 
 NEW_YORK = ZoneInfo("America/New_York")
 KINDS = {"provider": "Providers", "module": "Modules and examples", "tool": "Tools", "platform": "Platforms",
@@ -131,6 +131,14 @@ def projects(record):
     return [item for item in record["items"] if item["url"]]
 
 
+def by_question(item):
+    """Yield (question, name, result) in the order a reviewer thinks. Repository changes have no questions."""
+    order = {name: question for question, names in QUESTIONS.items() for name in names}
+    if item["change"] == "files":
+        return [("", name, result) for name, result in item["checks"].items()]
+    return [(order[name], name, item["checks"][name]) for name in order]
+
+
 def arranged(records):
     """Return each queue with its records. Similar submissions sit next to each other."""
     ordered = sorted(records.values(), key=lambda record: (group(record), record["number"]))
@@ -185,16 +193,20 @@ def details(record):
         lines += [f"## {item['change'].capitalize()}: {escape_markdown(item['name'])}{place}", ""]
         if item.get("was") and item["was"]["text"] != item["text"]:
             lines += [f"Before: {escape_markdown(item['was']['text'])}", ""]
-        lines += [f"Proposed: {escape_markdown(item['text'])}", "", "| Check | Status | Why | Basis | Evidence |",
-                  "|---|---|---|---|---|"]
-        for name, result in item["checks"].items():
+        lines += [f"Proposed: {escape_markdown(item['text'])}", "", *(
+            f"- {kind}: {LENSES[kind]}" for kind in item.get("lenses", [])), "",
+            "| Question | Check | Status | Why | Basis | Evidence |", "|---|---|---|---|---|---|"]
+        asked = None
+        for question, name, result in by_question(item):
             proof = ", ".join(link(entry.get("note") or urlsplit(entry["url"]).netloc, entry["url"])
                               + (f" ({entry['checked'][:10]})" if entry.get("checked") else "")
                               for entry in result["evidence"])
             reason = escape_markdown(result["reason"])
             if earlier := result.get("earlier"):
                 reason += f" Answered before this changed: {earlier['status']}, {escape_markdown(earlier['reason'])}"
-            lines.append(f"| {name} | {result['status']} | {reason} | {result['basis']} | {proof} |")
+            lines.append(f"| {question if question != asked else ''} | {name} | {result['status']} | {reason} | "
+                         f"{result['basis']} | {proof} |")
+            asked = question
         lines.append("")
     if decision.get("evidence"):
         lines += ["**Evidence**", "", *(f"- {link(entry['note'], entry['url'])}, {entry.get('checked', '')}"
@@ -335,12 +347,15 @@ def page(snapshot, records):
             fields.append(("Closest alternatives", "<ul>" + "".join(
                 f"<li>{anchor(name, url)} {text(where)}: {text(difference)}</li>" for name, url, where, difference in near) + "</ul>"))
         for item in record["items"]:
+            if item.get("lenses"):
+                fields.append((f"Look for: {item['name']}", "<ul>" + "".join(
+                    f"<li>{text(kind)}: {text(LENSES[kind])}</li>" for kind in item["lenses"]) + "</ul>"))
             fields.append((f"Checks: {item['name']}", "<ul>" + "".join(
                 f'<li><span class="{re.sub("[^a-z]", "", result["status"])}">{text(name)}: {text(result["status"])}</span>. '
                 f'{text(result["reason"])} {text(f"({result['basis']})" if result["basis"] else "")} '
                 + (f'<i>Answered before this changed: {text(result["earlier"]["reason"])}</i> ' if result.get("earlier") else "")
                 + " ".join(anchor("evidence", entry["url"]) for entry in result["evidence"]) + "</li>"
-                for name, result in item["checks"].items()) + "</ul>"))
+                for _, name, result in by_question(item)) + "</ul>"))
         if decision.get("evidence"):
             fields.append(("Evidence", "<ul>" + "".join(
                 f"<li>{anchor(entry['note'], entry['url'])}</li>" for entry in decision["evidence"]) + "</ul>"))
