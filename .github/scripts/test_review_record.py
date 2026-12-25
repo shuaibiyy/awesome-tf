@@ -146,6 +146,16 @@ class FileTests(unittest.TestCase):
                 item, = review(BASE, "", self.PINNED.replace(old, new))["items"]
                 self.assertEqual(item["checks"][name]["status"], CONCERN)
 
+    def test_only_workflows_can_change_privileges(self):
+        script = ("diff --git a/.github/scripts/x.py b/.github/scripts/x.py\n--- a/.github/scripts/x.py\n"
+                  "+++ b/.github/scripts/x.py\n@@ -1 +1 @@\n+runs = api('workflow_runs')\n")
+        workflow = ("diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\n--- a/.github/workflows/x.yml\n"
+                    "+++ b/.github/workflows/x.yml\n@@ -1,2 +1,2 @@\n--- old comment\n+  contents: write\n")
+        for diff, status in ((script, UNKNOWN), (script + workflow, CONCERN), (workflow + script, CONCERN)):
+            with self.subTest(diff=diff):
+                item, = review(BASE, "", diff)["items"]
+                self.assertEqual(item["checks"]["privileges"]["status"], status)
+
 
 class ComparisonTests(unittest.TestCase):
     LINE = "- [tree](https://github.com/example/tree) - Draws a Terraform plan as a tree in the browser."

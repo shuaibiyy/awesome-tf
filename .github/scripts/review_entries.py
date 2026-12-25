@@ -335,9 +335,13 @@ def file_item(diff):
     uses = USES.findall(diff)
     loose = [action for action in uses if not action.startswith("./") and not re.search(r"@[0-9a-f]{40}$", action)]
     guarded = [name for name in files if SAFEGUARD.match(name)]
+    # Scripts and tests may name these settings; only workflows and actions can apply them.
+    # Split on a line that file content cannot start with, so a submission cannot hide a part.
+    workflows = "".join(part for part in re.split(r"^(?=diff --git )", diff, flags=re.M)
+                        if re.search(r"^(?:---|\+\+\+) [ab]/\.github/(?:workflows|actions)/", part, re.M))
     if not guarded:
         privileges = check(NOT_APPLICABLE, "No workflow, script or checker configuration changes.")
-    elif PRIVILEGED.search(diff):
+    elif PRIVILEGED.search(workflows):
         privileges = check(CONCERN, "An added line mentions a privileged trigger, a secret or write access.", INSPECTED)
     elif len(uses) and all(name.startswith(".github/workflows/") for name in guarded) \
             and len(re.findall(r"^\+(?!\+\+ )", diff, re.M)) == len(uses):
