@@ -22,6 +22,15 @@
 
 Entries are sorted, so merging one often conflicts with submissions next to it. Merge the ones without neighbors first, and hold an entry when it would block several authors who are still making changes.
 
+## Inactive pull requests
+
+A maintainer may close a pull request when its author has not responded for 60 days to a request that they can act on.
+
+- **Start:** the day the latest such request was posted, or the day this convention was adopted if that is later.
+- **Restart:** any substantive activity by the author, such as a push, an answer, a question, or a note that they need more time.
+- **Does not count:** time spent waiting for a maintainer, a workflow approval, a failing check that the author did not cause, or an outage.
+- **How to close:** by hand, one at a time. Say what is still open, thank the author, and invite them to ask for it to be reopened or to send a new one. Do not send reminders first, and do not use a bot.
+
 ## Conventions
 
 - **Paid marker:** use :heavy_dollar_sign: when the listed project itself costs money. A free provider for a paid service does not need it.
