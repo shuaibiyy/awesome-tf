@@ -380,8 +380,8 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
     terms = cost_terms(added, clean) if STATED.search(clean) else None
     # Submission-wide findings are attached to the first new entry but apply to all of them.
     shared = {finding.rule for finding in findings if finding.rule in {"affiliation", "monetization"}}
-    master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, where=f"line {entry.line}")
-                    for entry in base)
+    master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, section=entry.section,
+                         where=f"line {entry.line}") for entry in base)
     pulls = None if rivals is None else Corpus(rivals)
     items = []
     for change in changes:
@@ -395,8 +395,8 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
             "was": {"text": old.text, "section": old.section, "line": old.line} if old else None,
             "kind": kind_of(entry.section, entry.name, entry.url),
             "closest": None if change.kind in {"moved", "removed"} else {
-                "master": master.closest(entry.text, lambda item: identity(item["url"]) in own),
-                "pulls": pulls and pulls.closest(entry.text, lambda item: False),
+                "master": master.closest(entry, lambda item: identity(item["url"]) in own),
+                "pulls": pulls and pulls.closest(entry, lambda item: False),
             },
             "checks": entry_checks(change, rules, terms, links,
                                    inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {},

@@ -157,12 +157,18 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("Other open pull requests were not compared.", compared["gaps"])
 
     def test_closest_entries_on_master_and_in_other_pulls(self):
-        rival = {"name": "peek", "url": "https://peek.example", "where": "#9",
+        rival = {"name": "peek", "url": "https://peek.example", "where": "#9", "section": "Tools",
                  "text": "- [peek](https://peek.example) - Terminal view of a plan tree."}
         closest = review(add(self.LINE), rivals=[rival])["items"][0]["closest"]
         self.assertEqual(closest["master"][0]["name"], "plan-viewer")
         self.assertEqual(closest["pulls"][0]["where"], "#9")
 
+    def test_small_section_brings_entries_that_share_no_words(self):
+        platforms = BASE + "\n## Platforms\n\n- [anvil](https://anvil.example) - Unified workflow.\n"
+        head = platforms + "- [brick](https://brick.example) - Hosted runs with policy gates for every team.\n"
+        submission = {"author": "someone", "body": BODY}
+        record = assess(submission, platforms, head)
+        self.assertEqual(record["items"][0]["closest"]["master"][0]["name"], "anvil")
 
 class IncompleteTests(unittest.TestCase):
     LINE = "- [beta](https://github.com/example/beta) - Prints which modules a change affects."

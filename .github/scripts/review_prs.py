@@ -646,7 +646,7 @@ class Review:
         submission = {"number": pull["number"], "title": pull["title"], "url": pull["url"], "body": pull["body"],
                       "author": author["login"], "bot": author["__typename"] == "Bot", "draft": pull["isDraft"],
                       "base": snapshot["base"], "head": pull["headRefOid"]}
-        rivals = [{"name": entry.name, "url": entry.url, "text": entry.text, "where": f"#{other}"}
+        rivals = [{"name": entry.name, "url": entry.url, "text": entry.text, "section": entry.section, "where": f"#{other}"}
                   for other, item in proposals.items() if item and other != number for entry in item["entries"]]
         if proposal:
             submission["merge"] = None if proposal["conflict"] else proposal["merge"]
