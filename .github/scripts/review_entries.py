@@ -41,11 +41,13 @@ STATED = re.compile(
 STATED_NONE = re.compile(LABEL + r"none\b", re.I)
 
 PAID = re.compile(
-    r"\bpaid\b|\bpricing\b|\bsubscriptions?\b|\bpurchase\b|\bfreemium\b|\bcommercial\b|"
+    r"\bpaid\b|\bpricing (?:page|plans?|tiers?)\b|\bsubscriptions?\b|\bpurchase\b|\bfreemium\b|\bcommercial\b|"
     r"\bfree (?:plan|tier|trial)\b|\benterprise (?:edition|plan|tier)\b|(?<![\w`{])\$\d[\d.,]*", re.I)
 NOT_PAID = re.compile(
     r"\b(?:no|not|non|never|nothing|without|isn['’]t)\b[^.;\n]{0,40}?"
-    r"\b(?:paid|pricing|subscriptions?|commercial|sold|compensated)\b", re.I)
+    r"\b(?:paid|pricing|subscriptions?|purchase|commercial|sold|compensated)\b", re.I)
+# A free project may mention something separate that is paid.
+OPTIONAL = re.compile(r"\boptional (?:\w+ )?(?:paid|pro|premium)\b[^.;\n]*", re.I)
 
 PROMOTIONAL = re.compile(
     r"\b(?:best|leading|powerful|blazing\w*|revolutionary|seamless(?:ly)?|cutting-edge|next-gen\w*|"
@@ -212,6 +214,31 @@ def review_wording(changes, sections):
     return findings
 
 
+def paid_words(added, body):
+    """Return the first sign that the listed project itself costs money, or None."""
+    submission = "\n".join([*(entry.text for entry in added), body]).replace(MARKER, "")
+    return PAID.search(OPTIONAL.sub("", NOT_PAID.sub("", CODE.sub("", submission))))
+
+
+def only_providers(added):
+    return all(kind_of(entry.section, entry.name, entry.url) == "provider" for entry in added)
+
+
+def cost_terms(added, body):
+    """Say what the submission tells a reviewer about cost."""
+    marked = any(MARKER in entry.text for entry in added)
+    paid = paid_words(added, body)
+    if MARKER in body and not marked:
+        return "The author explains why the entry has no paid marker. Confirm that you agree."
+    if paid and not marked and only_providers(added):
+        return "The service behind the provider has paid parts. The marker is for projects that cost money themselves."
+    if marked and not paid:
+        return "The entry is marked as paid, but the submission does not say what costs money."
+    if not marked and not paid and OPTIONAL.search(body):
+        return "Something optional is paid. Confirm that the listed project works without it."
+    return "Cost and access terms were not checked."
+
+
 def review_submission(added, body, author):
     """Compare new entries with what the pull request description says about them."""
     body = TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))
@@ -227,20 +254,19 @@ def review_submission(added, body, author):
                                 f"The description says there is no affiliation, but {author} owns the linked repository."))
     # The description covers every entry, so mixed submissions are left to the reviewer.
     marked = {MARKER in entry.text for entry in added}
-    submission = "\n".join([*(entry.text for entry in added), body]).replace(MARKER, "")
-    paid = PAID.search(NOT_PAID.sub("", CODE.sub("", submission)))
-    if paid and marked == {False}:
+    paid = paid_words(added, body)
+    if paid and marked == {False} and MARKER not in body and not only_providers(added):
         findings.append(Finding("monetization", added[0].line,
                                 f"The submission mentions \"{paid[0]}\" but has no {MARKER}. "
                                 "Confirm whether it needs one."))
-    elif not paid and marked == {True}:
-        findings.append(Finding("monetization", added[0].line,
-                                f"The entry has {MARKER} but the submission does not say what is paid."))
     return findings
 
 
-def entry_checks(change, rules, stated, links, inspected, conflict):
-    """Answer what can be answered without judgment, and say what is missing for the rest."""
+def entry_checks(change, rules, terms, links, inspected, conflict):
+    """Answer what can be answered without judgment, and say what is missing for the rest.
+
+    terms describes the cost, or is None when no affiliation was stated.
+    """
     kind = change.kind
     if kind in {"moved", "removed"}:
         checks = dict.fromkeys(("purpose", "value", "usability", "accuracy", "maintenance", "disclosure"),
@@ -270,8 +296,8 @@ def entry_checks(change, rules, stated, links, inspected, conflict):
         checks["disclosure"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(asked)), INSPECTED)
     elif kind != "added":
         checks["disclosure"] = check(NOT_APPLICABLE, "No new project is submitted.")
-    elif stated:
-        checks["disclosure"] = check(UNKNOWN, "An affiliation is stated. Cost and access terms were not checked.", CLAIM)
+    elif terms:
+        checks["disclosure"] = check(UNKNOWN, f"An affiliation is stated. {terms}", CLAIM)
     else:
         checks["disclosure"] = check(UNKNOWN, "The affiliation could not be read.")
     if asked := rules & {"tracking-url", "same-name", "section"}:
@@ -350,7 +376,8 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
     body = submission.get("body") or ""
     if not submission.get("bot"):
         findings += review_submission(added, body, submission["author"])
-    stated = bool(STATED.search(TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))))
+    clean = TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))
+    terms = cost_terms(added, clean) if STATED.search(clean) else None
     # Submission-wide findings are attached to the first new entry but apply to all of them.
     shared = {finding.rule for finding in findings if finding.rule in {"affiliation", "monetization"}}
     master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, where=f"line {entry.line}")
@@ -371,7 +398,7 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
                 "master": master.closest(entry.text, lambda item: identity(item["url"]) in own),
                 "pulls": pulls and pulls.closest(entry.text, lambda item: False),
             },
-            "checks": entry_checks(change, rules, stated, links,
+            "checks": entry_checks(change, rules, terms, links,
                                    inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {},
                                    conflict),
         })

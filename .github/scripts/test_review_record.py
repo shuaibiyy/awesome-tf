@@ -110,6 +110,18 @@ class ChangeTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(rules(review(add(line))), [rule])
 
+    def test_page_with_its_own_name_is_fine(self):
+        for line in ("- [State locks](https://beta-academy.example/errors/state-lock) - Explains how to clear a state lock.",
+                     "- [Beta Academy](https://beta-academy.example/) - Explains how to clear a state lock."):
+            with self.subTest(line=line):
+                self.assertEqual(rules(review(add(line))), [])
+
+    def test_free_provider_of_a_paid_service(self):
+        line = "- [terraform-provider-cup](https://github.com/example/terraform-provider-cup) - Manages cups and saucers in Cup."
+        record = review(add(line, "## Community providers\n\n"), "I work at Cup. The service has paid plans from $9.")
+        self.assertEqual(rules(record), [])
+        self.assertIn("service behind the provider", record["items"][0]["checks"]["disclosure"]["reason"])
+
     def test_change_that_master_already_has(self):
         record = self.assert_changes(BASE, [], [], body="")
         self.assertIn("already has this change", record["next"]["action"])
