@@ -20,4 +20,6 @@ New project/tool additions should receive substantive human review before mergin
 
 Consider maintenance context such as release notes, documented limitations, and support information where available. No minimum stars, age, or contributor count is required. New accounts, commercial projects, affiliation, and outages are not grounds on their own to infer abuse. If evidence is insufficient, request clarification or defer inclusion.
 
+CI also posts notices that point out possible duplicates, tracking parameters, edited descriptions, missing affiliation, and unclear use of :heavy_dollar_sign:. They come from simple pattern matching: use them as prompts, not as reasons to accept or decline. No notice does not mean the entry was reviewed.
+
 Treat bot-blocked or excluded URLs as requiring manual verification. Any new checker exception should be narrowly scoped and explain the independent verification; do not bypass failures merely to obtain a green check.

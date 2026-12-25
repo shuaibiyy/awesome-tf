@@ -68,3 +68,11 @@ jobs:
       # more than the PR when a branch is behind: links removed from master look new.
       - name: Check newly introduced README links
         run: python3 .github/scripts/check_new_links.py "$GITHUB_SHA^1" "$GITHUB_SHA"
+
+      # Advisory: posts notices for reviewers. The description is submitted text, so the
+      # script reads it from the event file instead of a shell expansion.
+      - name: Suggest what to review
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 .github/scripts/review_entries.py "$GITHUB_SHA^1" "$GITHUB_SHA" "$GITHUB_EVENT_PATH"
