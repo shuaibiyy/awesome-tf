@@ -379,17 +379,30 @@ def text_item(before, after):
         known = {entry.line for entry in parse(markdown)}
         return Counter(line.strip() for number, line in enumerate(markdown.splitlines(), 1)
                        if line.strip() and number not in known)
+
+    changes = compare(parse(before), parse(after))
+    touched = {entry.text for change in changes for entry in (change.entry, change.old) if entry}
+
+    def kept(markdown, common):
+        """Return the lines that both versions have, in order."""
+        common = Counter(common)
+        lines = [line.strip() for line in markdown.splitlines()]
+        return [line for line in lines if common[line] > 0 and not common.subtract([line])]
     old, new = prose(before), prose(after)
     removed, added = sorted((old - new).elements()), sorted((new - old).elements())
-    reordered = not removed and not added and before != after and not compare(parse(before), parse(after))
-    if not removed and not added and not reordered:
+    both = Counter(map(str.strip, before.splitlines())) & Counter(map(str.strip, after.splitlines()))
+    both = {line: count for line, count in both.items() if line and line not in touched}
+    moved = [pair for pair in zip(kept(before, both), kept(after, both)) if pair[0] != pair[1]]
+    spacing = before != after and not changes
+    if not removed and not added and not moved and not spacing:
         return None
+    text = [f"{len(added)} lines added and {len(removed)} removed outside the entries"] if added or removed else []
+    text += ["The order of other lines changes"] if moved else []
     item = dict.fromkeys(FILE_CHECKS, check(NOT_APPLICABLE, "Only README text changes."))
-    item["scope"] = check(UNKNOWN, "Text or links outside the entries change. Read the diff.")
+    item["scope"] = check(UNKNOWN, "The README changes outside the submitted entries. Read the diff.")
     return {"change": "files", "name": "README text", "url": "", "line": 0, "section": "", "kind": "maintenance",
-            "text": "The order or spacing of lines changes" if reordered else
-                    f"{len(added)} lines added and {len(removed)} removed outside the entries", "closest": None,
-            "digest": digest(removed, added), "basis": {name: {} for name in FILE_CHECKS}, "checks": item}
+            "text": ". ".join(text) or "Only spacing changes", "closest": None,
+            "digest": digest(removed, added, moved), "basis": {name: {} for name in FILE_CHECKS}, "checks": item}
 
 
 def changed_files(git, before, after):

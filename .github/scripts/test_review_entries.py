@@ -62,6 +62,13 @@ class SubmissionTests(unittest.TestCase):
                 findings = review_submission([entry], case["body"], case.get("author", "someone"))
                 self.assertEqual([finding.rule for finding in findings], case["expected"])
 
+    def test_our_own_template(self):
+        template = (FIXTURES.parents[1] / "pull_request_template.md").read_text()
+        entry = Entry(3, "tool", "https://github.com/example/tool", "- [tool](https://github.com/example/tool) - Lints modules.")
+        for body, expected in ((template, ["affiliation"]), (template.replace("or none):", "or none): I maintain it."), [])):
+            findings = review_submission([entry], body, "someone")
+            self.assertEqual([finding.rule for finding in findings], expected)
+
     def test_changes_without_new_entries_need_no_disclosure(self):
         self.assertEqual(review_submission([], "", "someone"), [])
 

@@ -152,7 +152,9 @@ def news_of(record):
 
 
 def deadlines(records):
-    waiting = [record for record in records.values() if record["hosted"]["deadline"]]
+    # Whoever has to change something will push again, and that starts a new run anyway.
+    waiting = [record for record in records.values()
+               if record["hosted"]["deadline"] and record["outcome"] in (None, "accept", "edits")]
     return sorted(waiting, key=lambda record: record["hosted"]["deadline"])
 
 
