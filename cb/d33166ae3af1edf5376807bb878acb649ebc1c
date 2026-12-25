@@ -1,0 +1,22 @@
+.github/scripts/review_decisions.py
+  h_9df9c32c3f321d 116-117,132,200-204,213,221,237
+.github/scripts/review_entries.py
+  h_9df9c32c3f321d 119-120,123,365-366,371-372,399-400,407
+.github/scripts/review_prs.py
+  h_9df9c32c3f321d 20,45-46,115-116,218-223,312-331,336,350-351,357,360-362,382-383,386,397,430-431,476-478,619-621,753-754,838-840,842,845,927,930,989-991,1025-1028
+.github/scripts/test_review_prs.py
+  h_9df9c32c3f321d 111,216,393-394,400-410,425-427,517-518,700-717,720-722,754-758
+.github/scripts/test_review_record.py
+  h_9df9c32c3f321d 170-175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cbd33166ae3af1edf5376807bb878acb649ebc1c",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
