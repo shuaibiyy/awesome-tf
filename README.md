@@ -338,6 +338,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-spinnaker](https://github.com/armory-io/terraform-provider-spinnaker) - Provider for [Spinnaker](https://spinnaker.io/).
 - [terraform-provider-spotinst](https://github.com/spotinst/terraform-provider-spotinst) - Provider for spotinst.
 - [terraform-provider-stripe](https://github.com/franckverrot/terraform-provider-stripe) - Provider for Stripe.
+- [terraform-provider-systeam](https://github.com/systeampl/terraform-provider-systeam) - Provider for [SysChecks](https://syschecks.com) uptime monitoring: checks, on-call schedules, escalation policies and status pages as code. Works with Terraform and OpenTofu. :heavy_dollar_sign:
 - [terraform-provider-ucloud](https://github.com/ucloud/terraform-provider-ucloud) - Provider to manage UCloud resources.
 - [terraform-provider-underpass](https://github.com/GetUnderpass/terraform-provider-underpass) - Provider for the [Underpass](https://getunderpass.com/) mesh VPN: auth keys, access rules, settings, DNS and machines.
 - [terraform-provider-uptimerobot](https://github.com/louy/terraform-provider-uptimerobot) - Provider to manage uptimerobot resources. :skull:
