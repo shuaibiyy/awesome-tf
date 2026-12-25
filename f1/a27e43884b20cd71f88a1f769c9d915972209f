@@ -1,0 +1,36 @@
+.github/scripts/test_review_record.py
+  h_9df9c32c3f321d 13-14,100-101,108,123-164,183-187
+.github/scripts/review_report.py
+  h_9df9c32c3f321d 12,134-141,196-200,207-209,350-352,358
+.github/scripts/test_review_prs.py
+  h_9df9c32c3f321d 38,44-45,122,292-324,572,640-642,648,735-742,785,814-815,893,902-918,994-1003
+contributing.md
+  h_9df9c32c3f321d 14-19
+.github/workflows/misspell.yml
+  h_9df9c32c3f321d 23-24
+.github/scripts/review_model.py
+  h_9df9c32c3f321d 16,30,41-74,187-204
+.github/scripts/review_prs.py
+  h_9df9c32c3f321d 34,60-75,82,91,267,434-435,510-515,536-545,596,603-606,676-690,1069,1124-1125,1144-1149,1152,1158-1160,1162-1164
+.github/maintenance.md
+  h_9df9c32c3f321d 26,28-30,34-36,69
+  h_9df9c32c3f321d 27
+.github/scripts/review_decisions.py
+  h_9df9c32c3f321d 10,89-94,98-105,266
+.github/scripts/review_entries.py
+  h_9df9c32c3f321d 15,26-28,70,75,83,88-89,230-231,286,292-299,324,336-337,340,352,357-358,487-488,492,508,555-556,596
+  h_9df9c32c3f321d 84-87,90
+.github/workflows/link-checker.yml
+  h_9df9c32c3f321d 32-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f1a27e43884b20cd71f88a1f769c9d915972209f",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
