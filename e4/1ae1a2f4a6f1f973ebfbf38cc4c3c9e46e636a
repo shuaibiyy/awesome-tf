@@ -1,0 +1,18 @@
+.github/scripts/review_entries.py
+  h_9df9c32c3f321d 467,471,488
+.github/scripts/review_prs.py
+  h_9df9c32c3f321d 49,139-144,1077
+.github/scripts/test_review_prs.py
+  h_9df9c32c3f321d 199-207,566-571
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e41ae1a2f4a6f1f973ebfbf38cc4c3c9e46e636a",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
