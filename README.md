@@ -271,6 +271,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 
 - [Azure Verified Modules](https://azure.github.io/Azure-Verified-Modules/) - Official Microsoft initiative providing verified, standards-compliant Terraform (and Bicep) modules for Azure resources and architectural patterns, aligned with the Well-Architected Framework.
 - [cloudsmith](https://docs.cloudsmith.com/formats/terraform-modules-repository) - Managed package hoster for internal and external clients. :heavy_dollar_sign:
+- [Depot Packages](https://depot.dev/docs/packages/terraform) - Managed private registry for Terraform and OpenTofu modules and providers, with caching for public provider downloads. :heavy_dollar_sign:
 - [Terramantle](https://terramantle.dev) - A private Terraform/OpenTofu registry with deep module insights, dependency mapping, and state visibility.
 
 ## Providers
