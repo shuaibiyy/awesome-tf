@@ -67,12 +67,24 @@ jobs:
       # so this checks what merging adds. The event's own base and head commits differ by
       # more than the PR when a branch is behind: links removed from master look new.
       - name: Check newly introduced README links
+        id: links
         run: python3 .github/scripts/check_new_links.py "$GITHUB_SHA^1" "$GITHUB_SHA"
 
-      # Advisory: posts notices for reviewers. The description is submitted text, so the
-      # script reads it from the event file instead of a shell expansion.
-      - name: Suggest what to review
+      # Advisory: writes the review checklist to the job summary. The description is submitted
+      # text, so the script reads it from the event file instead of a shell expansion.
+      - name: Fill in the review checklist
+        id: review
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 2
+        env:
+          LINK_CHECK: ${{ steps.links.outcome }}
         run: python3 .github/scripts/review_entries.py "$GITHUB_SHA^1" "$GITHUB_SHA" "$GITHUB_EVENT_PATH"
+
+      # An advisory step that fails would otherwise look the same as one that found nothing.
+      - name: Report an incomplete checklist
+        if: ${{ !cancelled() && steps.review.outcome != 'success' }}
+        run: |
+          echo "::warning title=Review incomplete::The review checklist did not finish. No conclusion was reached."
+          echo "### Review incomplete" >> "$GITHUB_STEP_SUMMARY"
+          echo "The checklist did not finish, so nothing was concluded about this pull request." >> "$GITHUB_STEP_SUMMARY"
