@@ -432,7 +432,8 @@ def workflow_runs(repository, pulls, store):
         for run in batch["workflow_runs"]:
             number = heads.get(run["head_sha"])
             key = (number, run["name"])
-            if number and (key not in latest or run["created_at"] > latest[key]["created_at"]):
+            # Two events for one commit cancel each other, so a cancelled run never hides a finished one.
+            if number and (key not in latest or recency(run) > recency(latest[key])):
                 latest[key] = run
         page += 1
         if len(batch["workflow_runs"]) < 100 or page > 10:
@@ -441,6 +442,10 @@ def workflow_runs(repository, pulls, store):
     for (number, name), run in latest.items():
         states[number][name] = describe_run(run, repository, store)
     return states
+
+
+def recency(run):
+    return run["conclusion"] != "cancelled", run["created_at"]
 
 
 def describe_run(run, repository, store):

@@ -72,7 +72,9 @@ class Backlog(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def git(self, *arguments, where=None):
-        command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *arguments]
+        # Background maintenance would still be writing while the directory is deleted.
+        command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                   "-c", "gc.auto=0", "-c", "maintenance.auto=false", *arguments]
         return subprocess.run(command, cwd=where or self.origin, check=True, capture_output=True, text=True).stdout.strip()
 
     def commit(self, files):
@@ -296,6 +298,15 @@ class WorkflowTests(unittest.TestCase):
                 state = review_prs.describe_run({**run, **change}, "example/list", review_prs.Store(directory))
                 self.assertEqual(state["state"], expected)
                 self.assertEqual(state.get("deadline"), "2026-01-31T00:00:00+00:00" if expected == "approval" else None)
+
+    def test_cancelled_duplicate_does_not_hide_a_green_run(self):
+        run = {"id": 1, "name": "checks", "head_sha": "a", "html_url": "", "status": "completed", "updated_at": ""}
+        runs = [{**run, "conclusion": "cancelled", "created_at": "2026-01-01T00:00:09Z"},
+                {**run, "conclusion": "success", "created_at": "2026-01-01T00:00:01Z"}]
+        pulls = {"1": {"headRefOid": "a", "createdAt": "2026-01-01T00:00:00Z"}}
+        for batch in (runs, runs[::-1]):
+            with patch.object(review_prs, "api", return_value={"workflow_runs": batch}):
+                self.assertEqual(review_prs.workflow_runs("example/list", pulls, None)["1"]["checks"]["state"], "success")
 
     def test_approval_of_an_older_commit_is_not_current(self):
         pull = {"headRefOid": "new", "author": {"login": "someone"}, "reviews": {"nodes": [
