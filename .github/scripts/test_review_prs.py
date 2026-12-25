@@ -44,8 +44,8 @@ DECISION = {"outcome": "accept", "recommendation": "Include it.", "action": "Mer
 GREEN = {"check": {"state": "success", "url": "", "created": ""}}
 
 
-# Settings and hooks of the person running the tests must not take part in them.
-ALONE = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+# The settings and hooks of whoever runs the tests must not take part in them, and neither must Actions.
+ALONE = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GITHUB_ACTIONS": ""}
 
 
 class Backlog(unittest.TestCase):
