@@ -99,11 +99,11 @@ Terraform enables you to safely and predictably create, change, and improve prod
 
 ## Learning and Studying
 
+- [BytePatterns: Terraform Associate (004) practice exam](https://bytepatterns.com/certifications/terraform-associate) - Free timed 57-question practice exam for the HashiCorp Terraform Associate (004) exam, no signup, with every answer option explained. Further exams are paid. :heavy_dollar_sign:
 - [Terraform Academy](https://www.terraformacademy.app) - Interactive Terraform / IaC learning platform with hands-on labs, certification prep (HashiCorp, AWS, GCP, Azure, Docker, Kubernetes, GitOps), AI coaching, and progress tracking. See also the [SRE Pro Tips blog](https://www.terraformacademy.app/protips/?cat=sre-pro-tips) and the mobile/PWA apps below.
 - [Terraform Terminal Simulator](https://devops-daily.com/games/terraform-terminal-simulator) - Practice init, plan, and apply in a simulated terminal in the browser. Free and open source, no signup.
 - [compliance.tf docs](https://compliance.tf/docs/) - Free reference that maps SOC 2, PCI DSS, HIPAA, NIST 800-53, CIS AWS and other framework controls to Terraform resource settings. Includes a [cookbook](https://compliance.tf/docs/cookbook/) of recipes for terraform-aws-modules users.
 - [DevOpsLesson Terraform Playground](https://devopslesson.com/playground/terraform) - Free browser-based Terraform simulator with guided HCL exercises and practice commands.
-- [BytePatterns: Terraform Associate (004) practice exam](https://bytepatterns.com/certifications/terraform-associate) - Free timed 57-question practice exam for the HashiCorp Terraform Associate (004) exam, no signup, with every answer option explained. Further exams are paid. :heavy_dollar_sign:
 
 ## Apps
 
