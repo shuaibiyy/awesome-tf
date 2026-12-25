@@ -402,7 +402,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [hcledit (minamijoyo)](https://github.com/minamijoyo/hcledit) - A command line editor for HCL.
 - [hclgrep](https://github.com/magodo/hclgrep) - Syntax based grep for HCL(v2).
 - [hq](https://github.com/miller-time/hq) - command-line HCL processor
-- [IaC Diagram Generator](https://iac.tsumiki-labs.com) - Web app that generates AWS architecture diagrams with the official AWS icons from Terraform (HCL) or CloudFormation code. It infers the VPC, Availability Zone, subnet and security group nesting from references such as `vpc_id` and `subnet_id`, and exports PNG and editable SVG. Japanese UI. :heavy_dollar_sign:
+- [IaC Diagram Generator](https://iac.tsumiki-labs.com) - Web app in Japanese that draws AWS diagrams from Terraform or CloudFormation code. Needs a Google login. Free PNG exports are watermarked; editable SVG needs a paid plan. :heavy_dollar_sign:
 - [iam-policy-json-to-terraform](https://github.com/flosell/iam-policy-json-to-terraform) - Small tool to convert an IAM Policy in JSON format into a Terraform aws_iam_policy_document
 - [Infracost](https://github.com/infracost/infracost) - Cloud cost estimates for Terraform in your CLI and pull requests.
 - [inframap](https://github.com/cycloidio/inframap) - Read your tfstate or HCL to generate a graph specific for each provider, showing only the resources that are most important/relevant.
