@@ -19,7 +19,7 @@ QUEUES = {
     "Ready to merge": ("ready",), "Recommended decline": ("close",), "Needs editorial edits": ("edits",),
     "Needs maintainer judgment": ("judgment",), "Needs re-evaluation": ("reevaluate",), "Needs a first review": ("review",),
     "Technically blocked": ("conflict", "approval", "ci"), "Waiting for independent review": ("independent",),
-    "On hold": ("held",), "Waiting for author": ("author",)}
+    "On hold": ("held",), "Waiting for author": ("author", "draft")}
 WAITING = ("Waiting for independent review", "On hold", "Waiting for author")
 HOSTED = {"success": "green", "failure": "failed", "approval": "needs approval", "expired": "expired, never ran",
           "cancelled": "cancelled, never ran", "none": "no run found"}

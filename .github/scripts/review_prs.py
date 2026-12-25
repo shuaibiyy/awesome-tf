@@ -11,22 +11,26 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import html
+import http.client
+import ipaddress
 import itertools
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import urljoin, urlsplit
 
 import check_new_links
-from review_entries import assess, compare, parse
+from review_entries import assess, changed_files, compare, parse
 from review_model import (
     CHECKLIST, CONCERN, DOCUMENTED, INSPECTED, SCHEMA, UNKNOWN, VERIFIED, check, digest, kind_of, problems,
     source, words)
@@ -50,14 +54,15 @@ MANAGED = {name: re.compile(pattern) for name, pattern in {
     "databases": r"database|db|sql|postgres", "monitors": r"monitor|check", "status pages": r"page",
     "maintenance windows": r"maintenance|window", "incidents": r"incident", "certificates": r"cert",
     "backups": r"backup|snapshot", "pipelines": r"pipeline"}.items()}
-PART_OF = re.compile(r"\b(\d+) (?:of|out of) (?:the |its |all )?(\d+)\b")
+PART_OF = re.compile(r"\b(\d{1,6}) (?:of|out of) (?:the |its |all )?(\d{1,6})\b")
+MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 DOCUMENTATION = re.compile(r"\b(?:docs?|documentation|guides?|reference)\b", re.I)
 
 PULLS = """query($owner:String!,$name:String!,$after:String){rateLimit{cost} repository(owner:$owner,name:$name){
 pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
 pageInfo{hasNextPage endCursor} nodes{number title body url isDraft createdAt updatedAt headRefOid
-author{login __typename} reviews(last:20){nodes{author{login __typename} state submittedAt commit{oid}}}
-comments(last:20){totalCount nodes{author{login __typename} createdAt}}
+author{login __typename} reviews(last:20){nodes{author{login __typename} authorAssociation state submittedAt commit{oid}}}
+comments(last:20){nodes{author{login __typename} authorAssociation createdAt}}
 timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
 commits(last:1){nodes{commit{checkSuites(first:50){nodes{status conclusion checkRuns{totalCount}
 workflowRun{event url createdAt updatedAt workflow{name}}}}}}}}}}}"""
@@ -102,8 +107,11 @@ def request(*arguments):
         status = re.match(r"HTTP/\S+ (\d+)", head)
         status = int(status[1]) if status else None
         headers = {name.lower(): value.strip() for name, _, value in (line.partition(":") for line in head.splitlines()[1:])}
-        limited = "RATE_LIMITED" in body if status == 200 else \
-            status in (403, 429) and (headers.get("x-ratelimit-remaining") == "0" or "rate limit" in body.lower())
+        if status == 200 and arguments[0] == "graphql":
+            # Only GitHub's own error counts: descriptions and READMEs in the answer could say anything.
+            limited = any(error.get("type") in ("RATE_LIMIT", "RATE_LIMITED") for error in json.loads(body).get("errors", []))
+        else:
+            limited = status in (403, 429) and (headers.get("x-ratelimit-remaining") == "0" or "rate limit" in body.lower())
         if not limited:
             return status, body
         pause = int(headers.get("retry-after", 0))
@@ -163,7 +171,7 @@ class Store:
     def write(self, name, value):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
+        temporary = path.with_suffix(f".{threading.get_ident()}.tmp")
         temporary.write_text(json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
         temporary.replace(path)
 
@@ -198,7 +206,9 @@ class Store:
             return {"checked": "", "value": {"state": "missing"}}
         try:
             value = fetch()
-        except (Unavailable, KeyError, TypeError, ValueError) as error:
+        except QuotaUsed:
+            raise
+        except Exception as error:
             # Pages and registries are untrusted, so an odd answer must not stop the other reviews.
             value = {"state": "unavailable", "why": f"{type(error).__name__}: {error}"[:200]}
             # Keep older good evidence instead of replacing it with an outage.
@@ -243,7 +253,8 @@ def project_facts(slug, repo, store):
 
 def file_facts(slug, commit):
     """Count what a commit contains. A commit never changes, so this is read once."""
-    tree = api(f"repos/{slug}/git/trees/{commit}?recursive=1") or {}
+    if (tree := api(f"repos/{slug}/git/trees/{commit}?recursive=1")) is None:
+        raise Unavailable("the files of a commit that exists were not found")
     paths = [item["path"] for item in tree.get("tree", [])]
     documented = re.compile(r"(?:^|/)docs/(?:resources|data-sources|r|d)/([\w-]+)\.(?:md|html\.markdown)$")
     return {
@@ -270,35 +281,71 @@ def path_facts(slug, kind, revision, path):
     return {"state": "ok", "readme": decode(found["content"])[:60000], "url": found["html_url"]}
 
 
-class HttpsOnly(urllib.request.HTTPRedirectHandler):
+def check_address(url):
+    """Refuse anything but public https, so that a submission cannot make this machine read a private service."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise Unavailable("only https pages are read")
+    try:
+        found = {item[4][0] for item in socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)}
+    except OSError as error:
+        raise Unavailable("the address could not be resolved") from error
+    if not all(ipaddress.ip_address(address.partition("%")[0]).is_global for address in found):
+        raise Unavailable("the address is not public")
+
+
+class PublicOnly(urllib.request.HTTPRedirectHandler):
     """Submitted pages choose where they redirect, so hold redirects to the same rule."""
 
     def redirect_request(self, request, stream, code, message, headers, address):
-        if urlsplit(address).scheme != "https":
-            raise Unavailable("the page redirects away from https")
+        check_address(address)
         return super().redirect_request(request, stream, code, message, headers, address)
 
 
-def fetch_page(url, limit=2_000_000):
-    """Read a public page as text. Refuse anything that is not plain https."""
-    if urlsplit(url).scheme != "https":
-        raise Unavailable("only https pages are read")
+def fetch_page(url, limit=2_000_000, seconds=45):
+    """Read a public page as text, up to a size and a time."""
+    check_address(url)
     request = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; awesome-tf review; +https://github.com/shuaibiyy/awesome-tf)",
         "Accept": "text/html,application/json;q=0.9,*/*;q=0.5"})
+    end, body = time.monotonic() + seconds, b""
     try:
-        with urllib.request.build_opener(HttpsOnly).open(request, timeout=30) as response:
-            return response.status, response.url, response.read(limit).decode("utf-8", "replace")
+        with urllib.request.build_opener(PublicOnly).open(request, timeout=20) as response:
+            while len(body) < limit and (part := response.read1(65536)):
+                body += part
+                if time.monotonic() > end:
+                    raise Unavailable("the page took too long")
+            return response.status, response.url, body[:limit].decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
         return error.code, error.url or url, ""
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         raise Unavailable(f"could not connect: {type(error).__name__}") from error
+
+
+# Pages are untrusted and can be large, so these stop at the next "<" instead of searching the whole page.
+TAG = re.compile(r"<[^<>]*>?")
+ANCHOR = re.compile(r"<a\b[^<>]*?\bhref=[\"']([^\"'<>#]{1,500})[^<>]*>", re.I)
+HIDDEN = re.compile(r"<!--|<(script|style|noscript)\b", re.I)
 
 
 def visible(body):
     """Return the text of an HTML page without scripts and markup."""
-    text = re.sub(r"<(script|style|noscript)\b.*?</\1>|<!--.*?-->|<[^>]+>", " ", body, flags=re.S | re.I)
-    return re.sub(r"\s+", " ", text)
+    lower, kept, place = body.lower(), [], 0
+    while match := HIDDEN.search(body, place):
+        kept.append(body[place:match.start()])
+        end = f"</{match[1].lower()}" if match[1] else "-->"
+        place = lower.find(end, match.end())
+        if place < 0:
+            place = len(body)
+            break
+        place += 0 if match[1] else len(end)
+    kept.append(body[place:])
+    return re.sub(r"\s+", " ", TAG.sub(" ", " ".join(kept)))
+
+
+def title_of(body):
+    start = re.search(r"<title\b[^<>]*>", body, re.I)
+    return re.sub(r"\s+", " ", body[start.end():start.end() + 500].partition("<")[0]).strip()[:200] if start else ""
 
 
 def mentions(text):
@@ -309,12 +356,16 @@ def documentation(address, body):
     """Return the page of a site's own documentation that says the most about Terraform."""
     host = urlsplit(address).netloc
     links = {}
-    for target, label in re.findall(r'<a\b[^>]*?href="([^"#]+)[^"]*"[^>]*>(.*?)</a>', body, re.S | re.I):
-        target = urljoin(address, html.unescape(target))
-        parts = urlsplit(target)
+    for match in ANCHOR.finditer(body):
+        label = visible(body[match.end():match.end() + 300].partition("</a")[0])
+        try:
+            target = urljoin(address, html.unescape(match[1]))
+            parts = urlsplit(target)
+        except ValueError:
+            continue
         if parts.scheme == "https" and (parts.netloc == host or parts.netloc.endswith(f".{host}")) \
                 and DOCUMENTATION.search(f"{parts.netloc} {parts.path}"):
-            links[target] = min(links.get(target, True), not mentions(f"{parts.path} {visible(label)}"))
+            links[target] = min(links.get(target, True), not mentions(f"{parts.path} {label}"))
     found = []
     for target in sorted(links, key=lambda target: (links[target], len(target), target))[:2]:
         try:
@@ -332,13 +383,12 @@ def page_facts(url):
         return {"state": "gone", "status": status}
     if status != 200:
         raise Unavailable(f"the page answered {status}")
-    title = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
     text = visible(body)
-    dates = re.findall(r'"date(?:Modified|Published)"\s*:\s*"(\d{4}-\d\d-\d\d)|<time\b[^>]*\bdatetime="(\d{4}-\d\d-\d\d)|'
+    dates = re.findall(r'"date(?:Modified|Published)"\s*:\s*"(\d{4}-\d\d-\d\d)|<time\b[^<>]*?\bdatetime="(\d{4}-\d\d-\d\d)|'
                        r'(?:modified|published)_time"\s+content="(\d{4}-\d\d-\d\d)', body)
     today = str(now().date())
     repositories = re.findall(r"https://github\.com/([\w.-]+/[\w.-]+)", body)
-    return {"state": "ok", "final": final, "title": re.sub(r"\s+", " ", title[1]).strip()[:200] if title else "",
+    return {"state": "ok", "final": final, "title": title_of(body),
             "mentions": mentions(text), "length": len(text),
             "dated": max((date for found in dates for date in found if date and date <= today), default=None),
             "repositories": sorted({slug.removesuffix(".git") for slug in repositories})[:20],
@@ -381,8 +431,10 @@ class Inspector:
         try:
             for slug, facts in read_projects(due, self.store).items():
                 self.store.keep(f"repo:{slug}", facts)
-        except (Unavailable, KeyError, TypeError, ValueError) as error:
-            print(f"Reading projects one by one: {error}", file=sys.stderr)
+        except QuotaUsed:
+            raise
+        except Exception as error:  # one odd project must not stop the others
+            print(f"Reading projects one by one: {type(error).__name__}", file=sys.stderr)
 
     def project(self, slug):
         return self.store.evidence(f"repo:{slug}", lambda: read_projects([slug], self.store)[slug])
@@ -406,6 +458,9 @@ class Inspector:
         if path:
             inside = self.document(slug, path)
             readme, address, read = inside["value"].get("readme"), inside["value"].get("url"), inside["checked"]
+            if inside["value"]["state"] == "unavailable":
+                return {"maintenance": self.upkeep(slug, facts, seen),
+                        "usability": check(UNKNOWN, "The linked path could not be read. That says nothing about the project.")}
         result = {"maintenance": self.upkeep(slug, facts, seen)}
         if readme is None:
             result["usability"] = check(UNKNOWN, "The linked path has no document that could be read. Open it.", INSPECTED,
@@ -489,23 +544,28 @@ class Inspector:
     def usability(self, slug, facts, seen):
         readme = f"https://github.com/{slug}/blob/{facts['commit'] or 'HEAD'}/{facts['readme_path'] or ''}"
         namespace, name = slug.split("/")
+        registries = {}
         if name.startswith("terraform-provider-"):
             name = name.removeprefix("terraform-provider-")
             item = self.store.evidence(f"registry:{namespace}/{name}", lambda: registry_facts(namespace, name))
             registry = item["value"]
             places = [f"{label} {registry[key]}" for key, label in (
                 ("terraform", "the Terraform Registry as"), ("opentofu", "the OpenTofu Registry as")) if registry.get(key)]
+            if registry["state"] == "ok":
+                registries = {"registries": [key for key in ("terraform", "opentofu") if registry.get(key)]}
             if places:
                 return check(VERIFIED, f"Published on {' and '.join(places)}, with {len(facts['resources'])} "
                              "documented resources and data sources. Not run.", INSPECTED,
                              [source(f"https://registry.terraform.io/providers/{namespace}/{name}", item["checked"])],
-                             {"registries": [key for key in ("terraform", "opentofu") if registry.get(key)]})
-        return self.guidance(facts["readme"], [source(readme, seen)])
+                             registries)
+        result = self.guidance(facts["readme"], [source(readme, seen)])
+        result["facts"] |= registries
+        return result
 
     @staticmethod
     def guidance(readme, evidence):
-        install = re.search(r"^#+.*\b(?:install|getting started|quick ?start|usage|set ?up|try it|run (?:it )?locally)",
-                            readme, re.M | re.I)
+        install = any(re.search(r"\b(?:install|getting started|quick ?start|usage|set ?up|try it|run (?:it )?locally)",
+                                line[:200], re.I) for line in readme.splitlines() if line.startswith("#"))
         example = "```" in readme
         shown = {"install steps": bool(install), "an example": example}
         if all(shown.values()):
@@ -611,7 +671,7 @@ class Mirror:
         return self.git("merge-base", base, head)[1].strip(), head, True
 
     def other_files(self, before, after):
-        return self.git("diff", before, after, "--", ".", ":!README.md")[1]
+        return changed_files(lambda *arguments: self.git(*arguments)[1], before, after)
 
 
 class Links:
@@ -643,11 +703,28 @@ class Links:
         due = [url for url in sorted(urls) if not self.store.cached(f"link:{url}")]
         if not due or self.store.offline or not self.available:
             return
-        failures, review = check_new_links.check_urls(due, self.config)
-        for url in due:
-            failure = next((item for item in failures if item.startswith(f"{url}: ")), None)
-            self.store.keep(f"link:{url}", {"state": "failed", "why": failure.removeprefix(f"{url}: ")} if failure
-                            else {"state": "review"} if url in review else {"state": "ok"})
+        try:
+            found = self.look(due)
+        except (ValueError, OSError):  # an address that Lychee spells differently spoils the report for all of them
+            found = {}
+            for url in due:
+                try:
+                    found |= self.look([url])
+                except (ValueError, OSError):
+                    found[url] = {"state": "review"}
+        for url, value in found.items():
+            self.store.keep(f"link:{url}", value)
+
+    def look(self, urls):
+        """Return the state of each link. A server that is down today is not a dead link."""
+        failures, review = check_new_links.check_urls(urls, self.config)
+        found = {url: {"state": "review" if url in review else "ok"} for url in urls}
+        for url in urls:
+            if failure := next((item for item in failures if item.startswith(f"{url}: ")), None):
+                why = failure.removeprefix(f"{url}: ")
+                gone = re.search(r"\b4\d\d\b", why)
+                found[url] = {"state": "failed", "why": why} if gone else {"state": "review"}
+        return found
 
     def result(self, before, after):
         old, new = self.read(before), self.read(after)
@@ -715,9 +792,10 @@ def describe_run(run):
 
 def hosted(states):
     """Reduce a pull request's workflows to the state that needs attention first."""
-    order = ("failure", "approval", "expired", "cancelled", "in_progress", "queued", "success")
+    order = ("failure", "approval", "expired", "cancelled", "in_progress", "queued")
     kinds = {state["state"] for state in states.values()}
-    overall = next((kind for kind in order if kind in kinds), "none" if not kinds else sorted(kinds)[0])
+    open_ = kinds - {"success", "neutral", "skipped"}  # anything GitHub adds later is not taken for green
+    overall = next((kind for kind in order if kind in open_), min(open_, default="success")) if kinds else "none"
     deadlines = [state["deadline"] for state in states.values() if "deadline" in state]
     return {"state": overall, "deadline": min(deadlines, default=None), "workflows": states}
 
@@ -726,7 +804,7 @@ def human_review(pull):
     """Return the latest verdict by someone other than the author, and whether it covers the head."""
     author = (pull["author"] or {}).get("login")
     verdicts = [review for review in pull["reviews"]["nodes"]
-                if review["state"] in ("APPROVED", "CHANGES_REQUESTED")
+                if review["state"] in ("APPROVED", "CHANGES_REQUESTED") and review.get("authorAssociation") in MAINTAINERS
                 and (review["author"] or {}).get("login") not in (None, author)]
     if not verdicts:
         return {"state": "none"}
@@ -741,8 +819,10 @@ def activity(pull):
     said = {True: [], False: []}
     for item in [*pull.get("comments", {}).get("nodes", []), *pull["reviews"]["nodes"]]:
         who = item["author"] or {}
-        if who.get("__typename") != "Bot" and (moment := item.get("createdAt") or item.get("submittedAt")):
-            said[who.get("login") == author].append(moment)
+        own = who.get("login") == author
+        if (own or item.get("authorAssociation") in MAINTAINERS) and who.get("__typename") != "Bot" \
+                and (moment := item.get("createdAt") or item.get("submittedAt")):
+            said[own].append(moment)
     replied, asked = max(said[True], default=None), max(said[False], default=None)
     reopened = [node["createdAt"] for node in pull.get("timelineItems", {}).get("nodes", [])]
     return {"replied": replied, "asked": asked if asked and asked > (replied or "") else None,
@@ -755,6 +835,7 @@ class Review:
         self.store = Store(arguments.data, arguments.offline, arguments.refresh)
         self.mirror = Mirror(arguments.data, arguments.repository)
         self.listings = {}
+        self.unread = {}  # pull requests that could not be read, and why
 
     def refresh(self):
         """Read the open pull requests and their workflow states. Return what the last run saw."""
@@ -776,44 +857,52 @@ class Review:
         self.store.write("snapshot.json", snapshot)
         return before, snapshot
 
-    def proposals(self, snapshot):
-        """Return the before and after README of every pull request, and the entries each one adds."""
-        result = {}
-        base, heads = snapshot["base"], self.mirror.heads()
-        for number, pull in snapshot["pulls"].items():
-            if heads.get(number) != pull["headRefOid"] and not self.mirror.has(pull["headRefOid"]):
-                result[number] = None
-                continue
-            before, after, conflict = self.mirror.merge(base, pull["headRefOid"])
-            old, new = self.mirror.show(before), self.mirror.show(after)
-            entries = [change.entry for change in compare(parse(old), parse(new)) if change.kind != "removed"]
-            result[number] = {"before": old, "after": new, "conflict": conflict, "merge": after, "entries": entries,
-                              "diff": self.mirror.other_files(before, after)}
-        return result
+    def alone(self, number, step, *arguments):
+        """Run one step for one pull request. What a submission contains must not stop the other reviews."""
+        try:
+            return step(*arguments)
+        except QuotaUsed:
+            raise
+        except Exception as error:
+            self.unread[number] = f"{type(error).__name__}: {error}"[:200]
+            return None
 
-    def run(self, wanted=None):
-        """Review the wanted pull requests, or all of them, against master and each other."""
+    def proposal(self, number, base, head):
+        """Return the README before and after a pull request, and the entries that it adds or changes."""
+        if self.heads.get(number) != head and not self.mirror.has(head):
+            raise Unavailable("the commits were not available")
+        before, after, conflict = self.mirror.merge(base, head)
+        old, new = self.mirror.show(before), self.mirror.show(after)
+        entries = [change.entry for change in compare(parse(old), parse(new)) if change.kind != "removed"]
+        return {"before": old, "after": new, "conflict": conflict, "merge": after, "entries": entries,
+                "changes": self.mirror.other_files(before, after)}
+
+    def added_urls(self, links, proposal):
+        before, after = (links.read(proposal[side]) for side in ("before", "after"))
+        return set(after["urls"]) - set(before["urls"]) if before and after else set()
+
+    def run(self):
+        """Review every open pull request against master and each other, and write the report."""
         previous, snapshot = self.refresh()
-        proposals = self.proposals(snapshot)
-        wanted = [str(number) for number in wanted or proposals]
-        if unknown := [number for number in wanted if number not in proposals]:
-            sys.exit(f"Not an open pull request: {', '.join(unknown)}")
-        readable = [number for number in wanted if proposals[number]]
-        links = Links(self.store, self.mirror, snapshot["base"])
-        for number in readable:
-            scans = [links.read(proposals[number][side]) for side in ("before", "after")]
-            proposals[number]["urls"] = set(scans[1]["urls"]) - set(scans[0]["urls"]) if all(scans) else set()
-        links.check(set().union(*(proposals[number]["urls"] for number in readable)))
-        inspector = Inspector(self.store, parse(self.mirror.show(snapshot["base"])))
-        entries = [entry for number in readable for entry in proposals[number]["entries"]]
-        inspector.prefetch(entries)
+        base, self.heads = snapshot["base"], self.mirror.heads()
+        proposals = {number: self.alone(number, self.proposal, number, base, pull["headRefOid"])
+                     for number, pull in snapshot["pulls"].items()}
+        read = {number: proposal for number, proposal in proposals.items() if proposal}
+        links = Links(self.store, self.mirror, base)
+        links.check(set().union(*(self.alone(number, self.added_urls, links, proposal) or set()
+                                  for number, proposal in read.items())))
+        inspector = Inspector(self.store, parse(self.mirror.show(base)))
+        inspector.prefetch([entry for proposal in read.values() for entry in proposal["entries"]])
+
+        def inspect(item):
+            for entry in item[1]["entries"]:
+                self.alone(item[0], inspector, entry)
         with ThreadPoolExecutor(6) as pool:  # Fill the cache in parallel; records are built from it below.
-            list(pool.map(inspector, entries))
-        old_records = self.store.read("records.json", {})
-        records = {number: record for number, record in old_records.items() if number in proposals}
-        for number in wanted:
-            records[number] = self.record(number, snapshot, proposals, links, inspector)
+            list(pool.map(inspect, read.items()))
+        records = {number: self.alone(number, self.record, number, snapshot, proposals, links, inspector)
+                   or self.record(number, snapshot, {**proposals, number: None}, links, inspector) for number in proposals}
         links.directory.cleanup()
+        old_records = self.store.read("records.json", {})
         self.decide(records, old_records, snapshot)
         for number, record in records.items():
             record["changed"] = self.changed(old_records.get(number), record)
@@ -833,15 +922,25 @@ class Review:
         return {number: review_decisions.upgrade(decision) for number, decision in stored.items()}
 
     def replace(self, changes):
-        """Save decisions to be pinned by the next run, and keep a line about each one they replace."""
-        decisions = self.decisions()
+        """Save decisions to be pinned by the next run, and keep a line about each one they replace.
+
+        Return why nothing was saved, or None. A decision is based on the last report, so there has to be one.
+        """
+        decisions, seen = self.decisions(), self.store.read("records.json", {})
         for number, decision in changes.items():
+            if seen.get(number, {}).get("schema") != SCHEMA:
+                return f"#{number}: review it first, then decide"
+            if unknown := [other for other in map(str, decision.get("compared", [])) if other not in seen]:
+                return f"#{number}: compared with {', '.join(unknown)}, which is not in the last report"
+            if problem := review_decisions.invalid(decision, seen[number]):
+                return f"#{number}: {problem}"
             history = []
             if old := decisions.get(number):
                 history = [*old.get("history", []), {"outcome": old["outcome"], "recommendation": old["recommendation"],
                                                      "date": old.get("reviewed", {}).get("date")}]
             decisions[number] = {name: value for name, value in decision.items() if name != "reviewed"} | {"history": history}
         self.store.write("decisions.json", decisions)
+        return None
 
     def decide(self, records, old_records, snapshot):
         """Pin new decisions to what the reviewer read, and compare the others with what is true now."""
@@ -856,16 +955,18 @@ class Review:
                 read = old_records.get(number, {}).get("schema") == SCHEMA
                 seen = old_records if read else records
                 if problem := review_decisions.invalid(decision, seen[number]):
-                    sys.exit(f"decisions.json: #{number}: {problem}")
+                    print(f"decisions.json: #{number} is not used: {problem}", file=sys.stderr)
+                    records[number]["gaps"].append(f"The recorded decision is not used: {problem}.")
+                    continue
                 was = self.listed(seen[number]["revision"]["base"]) or listed
-                decision["reviewed"] = review_decisions.pin(seen[number], seen, decision, was, now())
+                decision["reviewed"] = review_decisions.pin(seen[number], seen, decision, was)
         if decisions:
             self.store.write("decisions.json", decisions)
         for number, record in records.items():
             for item in record["items"]:
                 item["checks"] = json.loads(json.dumps(item["inspected"]))
-            record["read"] = snapshot["read"]
             decision = decisions.get(number)
+            decision = decision if decision and "reviewed" in decision else None
             base = decision and decision["reviewed"].get("base")
             review_decisions.apply(record, records, decision, listed, self.listed(base) if base else None)
 
@@ -885,20 +986,21 @@ class Review:
                   for other, item in proposals.items() if item and other != number for entry in item["entries"]]
         if proposal:
             submission["merge"] = None if proposal["conflict"] else proposal["merge"]
-            record = assess(submission, proposal["before"], proposal["after"], proposal["diff"],
+            record = assess(submission, proposal["before"], proposal["after"], proposal["changes"],
                             conflict=proposal["conflict"], rivals=rivals,
                             links=links.result(proposal["before"], proposal["after"]), inspect=inspector)
         else:
             record = assess(submission, "", "", rivals=rivals)
-            record |= {"merge": "unknown", "gaps": ["The commits were not available, so nothing was reviewed."],
-                       "next": {"by": "maintainer", "action": "Run the review again. The commits could not be read."}}
+            record |= {"merge": "unknown", "gaps": [f"Nothing was reviewed. {self.unread.get(number, '')}"],
+                       "next": {"by": "maintainer", "action": "Read it by hand. The review could not: "
+                                                              f"{self.unread.get(number, 'unknown reason')}."}}
         for item in record["items"]:
             item["inspected"] = item["checks"]
         record["metadata"] = digest(pull["title"], (pull["body"] or "").split(), pull["isDraft"])
         record |= activity(pull)
         record["hosted"] = hosted(snapshot["runs"].get(number, {}))
         record["human"] = human_review(pull)
-        record["created"] = pull["createdAt"]
+        record |= {"created": pull["createdAt"], "read": snapshot["read"]}
         if found := problems(record):
             record["gaps"] += [f"The record is malformed: {problem}" for problem in found]
         return record
@@ -921,8 +1023,8 @@ class Review:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("numbers", nargs="*", type=int, help="pull requests to review")
-    parser.add_argument("--all", action="store_true", help="review every open pull request")
+    parser.add_argument("numbers", nargs="*", type=int, help="pull requests to show; all of them are reviewed")
+    parser.add_argument("--all", action="store_true", help="only write the report")
     parser.add_argument("--offline", action="store_true", help="use only saved data")
     parser.add_argument("--refresh", action="store_true", help="read all evidence again")
     parser.add_argument("--decide", choices=OUTCOMES, help="record a decision for one pull request")
@@ -931,31 +1033,41 @@ def main():
     parser.add_argument("--set", action="append", default=[], metavar="FIELD=TEXT",
                         help="another decision field: recommendation, for, against, uncertain, change, question, "
                              "draft, suggested, hold, independent or revisit")
+    parser.add_argument("--entry", action="append", default=[], metavar="NAME=OUTCOME",
+                        help="the outcome for one project of a pull request that adds several")
+    parser.add_argument("--compared", nargs="+", type=int, metavar="NUMBER", help="open pull requests it was weighed against")
     parser.add_argument("--repository", default=REPOSITORY)
     parser.add_argument("--data", default=os.environ.get("AWESOME_TF_REVIEWS",
                                                          Path.home() / ".local/share/awesome-tf-reviews"))
     arguments = parser.parse_args()
     if arguments.all == bool(arguments.numbers):
         parser.error("name pull requests, or use --all")
+    if arguments.decide and len(arguments.numbers) != 1:
+        parser.error("--decide needs exactly one pull request")
     review = Review(arguments)
+    fields = dict(item.split("=", 1) for item in arguments.set)
+    if arguments.entry:
+        fields["entries"] = {name: {"outcome": outcome} for name, _, outcome in (item.rpartition("=") for item in arguments.entry)}
+    if arguments.compared:
+        fields["compared"] = arguments.compared
+    changes = {}
     if arguments.decide:
-        if len(arguments.numbers) != 1:
-            parser.error("--decide needs exactly one pull request")
-        decision = {"outcome": arguments.decide, "action": arguments.action,
-                    **dict(item.split("=", 1) for item in arguments.set)}
-        if problem := review_decisions.invalid(decision):
-            parser.error(problem)
-        review.replace({str(arguments.numbers[0]): decision})
+        changes = {str(arguments.numbers[0]): {"outcome": arguments.decide, "action": arguments.action, **fields}}
     elif arguments.confirm:
-        decisions = review.decisions()
+        decisions, seen = review.decisions(), review.store.read("records.json", {})
         if missing := [number for number in arguments.numbers if str(number) not in decisions]:
             parser.error(f"no decision to confirm for {', '.join(map(str, missing))}")
-        review.replace({str(number): {**decisions[str(number)], "confirmed": arguments.confirm}
-                        for number in arguments.numbers})
+        for number in map(str, arguments.numbers):
+            still = [other for other in decisions[number].get("compared", []) if str(other) in seen]
+            changes[number] = {**decisions[number], "compared": still, "confirmed": arguments.confirm, **fields}
+    if changes and (problem := review.replace(changes)):
+        parser.error(problem)
     try:
-        records = review.run(arguments.numbers)
+        records = review.run()
     except (QuotaUsed, Unavailable) as error:
         sys.exit(f"Stopped: {error}")
+    if unknown := [number for number in arguments.numbers if str(number) not in records]:
+        sys.exit(f"Not an open pull request: {', '.join(map(str, unknown))}")
     for number in arguments.numbers:
         print(review_report.details(records[str(number)]))
     store = review.store

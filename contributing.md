@@ -26,8 +26,8 @@ CI fills in a review checklist in the job summary and posts notices that point o
 Maintainers can compare submissions with each other and keep their decisions locally. This needs `gh`, `git`, and `lychee`, and never changes anything on GitHub:
 
 ```sh
-python3 .github/scripts/review_prs.py 123             # one pull request
-python3 .github/scripts/review_prs.py --all           # every open pull request
+python3 .github/scripts/review_prs.py --all           # review every open pull request
+python3 .github/scripts/review_prs.py 123             # the same, and print one of them
 python3 .github/scripts/review_prs.py --all --offline # again, from saved data
 ```
 

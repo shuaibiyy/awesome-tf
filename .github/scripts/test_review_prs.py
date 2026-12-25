@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import urllib.request
@@ -124,12 +125,12 @@ class Backlog(unittest.TestCase):
     def entry(self, line, section="## Tools\n\n"):
         return {"README.md": README.replace(section, section + line + "\n")}
 
-    def review(self, *numbers, offline=False, refresh=False):
+    def review(self, offline=False, refresh=False):
         self.reads.clear()
         review = review_prs.Review(argparse.Namespace(
             repository="example/list", data=str(self.data), offline=offline, refresh=refresh))
         review.mirror.remote = str(self.origin)
-        return review.run(numbers)
+        return review.run()
 
     def decide(self, number, **fields):
         path = self.data / "decisions.json"
@@ -222,7 +223,48 @@ class ReviewTests(Backlog):
         with patch.object(review_prs.Mirror, "update"):
             record = self.review()["1"]
         self.assertEqual((record["blockers"], record["merge"]), (["review"], "unknown"))
-        self.assertIn("The commits were not available, so nothing was reviewed.", record["gaps"])
+        self.assertIn("Unavailable: the commits were not available", record["gaps"][0])
+
+    def test_one_bad_submission_does_not_stop_the_others(self):
+        self.open(1, self.entry(self.BETA))
+        self.git("checkout", "-q", "-B", "work", self.root)
+        self.git("rm", "-q", "README.md")
+        self.git("commit", "-q", "-m", "delete")
+        self.git("update-ref", "refs/pull/2/head", "HEAD")
+        self.pulls["2"] = {**self.pulls["1"], "number": 2, "headRefOid": self.git("rev-parse", "HEAD")}
+        self.git("checkout", "-q", "master")
+        self.open(3, self.entry("- [gamma](https://[evil) - Prints modules."))
+        self.open(4, self.entry(self.GAMMA))
+        with patch.object(review_prs, "page_facts", side_effect=RuntimeError("odd page")):
+            records = self.review()
+        self.assertEqual([record["merge"] for record in records.values()], ["clean", "unknown", "clean", "clean"])
+        self.assertIn("Read it by hand", records["2"]["next"]["action"])
+        self.assertEqual([item["name"] for item in records["3"]["items"]], ["README text"])
+        self.assertEqual(records["4"]["items"][0]["checks"]["usability"]["status"], UNKNOWN)
+
+    def test_changes_that_a_plain_diff_hides(self):
+        workflow = ".github/workflows/é check.yml"
+        self.commit({workflow: "on: push\n", "tool.sh": "x\n"})
+        self.root = self.git("rev-parse", "HEAD")
+        for name, change in (
+                ("binary", lambda: (self.origin / "a.bin").write_bytes(b"\0\1\2")),
+                ("rename", lambda: self.git("mv", workflow, ".github/workflows/other.yml")),
+                ("mode", lambda: (self.origin / "tool.sh").chmod(0o755)),
+                ("workflow", lambda: (self.origin / workflow).write_text("on: pull_request_target\npermissions: write-all\n"))):
+            with self.subTest(name=name):
+                self.git("checkout", "-q", "-B", "work", self.root)
+                change()
+                self.git("add", ".")
+                self.git("commit", "-q", "-m", name)
+                self.git("update-ref", "refs/pull/1/head", "HEAD")
+                head = self.git("rev-parse", "HEAD")
+                self.git("checkout", "-q", "master")
+                self.open(2, self.entry(self.BETA))
+                self.pulls = {"1": {**self.pulls["2"], "number": 1, "headRefOid": head}}
+                item, = self.review()["1"]["items"]
+                self.assertEqual(item["change"], "files")
+                if name == "workflow":
+                    self.assertEqual(item["checks"]["privileges"]["status"], CONCERN)
 
 
 class EvidenceTests(Backlog):
@@ -334,8 +376,30 @@ class EvidenceTests(Backlog):
 
     def test_only_https_is_read(self):
         self.assertRaises(review_prs.Unavailable, review_prs.fetch_page, "file:///etc/passwd")
-        self.assertRaises(review_prs.Unavailable, review_prs.HttpsOnly().redirect_request,
-                          urllib.request.Request("https://site.example"), None, 302, "", {}, "http://169.254.169.254/")
+        self.assertRaises(review_prs.Unavailable, review_prs.PublicOnly().redirect_request,
+                          urllib.request.Request("https://site.example"), None, 302, "", {}, "http://site.example/")
+
+    def test_private_addresses_are_not_read(self):
+        for address in ("127.0.0.1", "169.254.169.254", "10.0.0.8", "[::1]"):
+            with self.subTest(address=address):
+                self.assertRaisesRegex(review_prs.Unavailable, "not public", review_prs.fetch_page, f"https://{address}/")
+                self.assertRaisesRegex(review_prs.Unavailable, "not public", review_prs.PublicOnly().redirect_request,
+                                       urllib.request.Request("https://site.example"), None, 302, "", {}, f"https://{address}/")
+
+    def test_page_text_is_read_in_linear_time(self):
+        self.assertEqual(review_prs.visible("a<!-- x --><script>b()</script><p title='y'>c</p><style>d"), "a c ")
+        self.assertEqual(review_prs.title_of("<TITLE>\n A  b </title>"), "A b")
+        start = time.monotonic()
+        for part in ("<!--", "<title", "<a ", '<a href="', "<time ", "<script", "#", "1 of "):
+            page = part * (400_000 // len(part))
+            with patch.object(review_prs, "fetch_page", return_value=(200, "https://site.example", page)):
+                Backlog.original_page_facts("https://site.example")
+            review_prs.Inspector.guidance(page, [])
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_numbers_of_any_length(self):
+        long = {**REPOSITORY, "name": "example/long", "readme": "It checks " + "9" * 5000 + " of 36 lines."}
+        self.inspect("https://github.com/example/long", long, text="Answers 36 checks.")
 
     def test_outage_keeps_older_evidence(self):
         store = review_prs.Store(self.data)
@@ -388,9 +452,22 @@ class WorkflowTests(unittest.TestCase):
     def test_approval_of_an_older_commit_is_not_current(self):
         pull = {"headRefOid": "new", "author": {"login": "someone"}, "reviews": {"nodes": [
             {"author": {"login": "someone"}, "state": "APPROVED", "submittedAt": "2026-01-02", "commit": {"oid": "new"}},
-            {"author": {"login": "maintainer"}, "state": "APPROVED", "submittedAt": "2026-01-01", "commit": {"oid": "old"}}]}}
+            {"author": {"login": "maintainer"}, "authorAssociation": "MEMBER", "state": "APPROVED", "submittedAt": "2026-01-01", "commit": {"oid": "old"}}]}}
         review = review_prs.human_review(pull)
         self.assertEqual((review["by"], review["current"]), ("maintainer", False))
+
+    def test_only_maintainers_review_and_ask(self):
+        passer = {"author": {"login": "passer", "__typename": "User"}, "authorAssociation": "NONE"}
+        pull = {"headRefOid": "new", "author": {"login": "someone"}, "comments": {"nodes": [{**passer, "createdAt": "2026-01-02"}]},
+                "reviews": {"nodes": [{**passer, "state": "CHANGES_REQUESTED", "submittedAt": "2026-01-01", "commit": None}]}}
+        self.assertEqual((review_prs.human_review(pull)["state"], review_prs.activity(pull)["asked"]), ("none", None))
+
+    def test_mixed_states_are_not_green(self):
+        for state in ("timed_out", "startup_failure", "waiting", "pending", "requested", "stale", "something_new"):
+            with self.subTest(state=state):
+                states = {"a": {"state": "success"}, "b": {"state": state}}
+                self.assertEqual(review_prs.hosted(states)["state"], state)
+        self.assertEqual(review_prs.hosted({"a": {"state": "success"}, "b": {"state": "skipped"}})["state"], "success")
 
 
 class GitHubTests(unittest.TestCase):
@@ -415,12 +492,16 @@ class GitHubTests(unittest.TestCase):
     def test_quota_stops_the_run_instead_of_looking_like_an_answer(self):
         used = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1767225600"}
         for reply in ((403, used, "API rate limit exceeded"), (429, {"Retry-After": "900"}, "secondary rate limit"),
-                      (200, used, {"errors": [{"type": "RATE_LIMITED"}]})):
+                      (200, used, {"errors": [{"type": "RATE_LIMIT"}]}), (200, used, {"errors": [{"type": "RATE_LIMITED"}]})):
             with self.subTest(status=reply[0]):
                 self.answers(reply)
                 with self.assertRaises(review_prs.QuotaUsed):
                     review_prs.graphql("query{x}")
                 self.assertEqual((len(self.asked), self.slept), (1, []))
+
+    def test_submitted_text_cannot_fake_a_used_quota(self):
+        self.answers((200, {}, {"data": {"rateLimit": {"cost": 1}, "body": "RATE_LIMITED rate limit"}}))
+        self.assertEqual(review_prs.graphql("query{x}")["body"], "RATE_LIMITED rate limit")
 
     def test_short_pause_is_waited_for(self):
         self.answers((429, {"Retry-After": "7"}, "secondary rate limit"), (200, {}, {"a": 1}))
@@ -564,7 +645,10 @@ class DecisionTests(Backlog):
 
     def test_similar_project_appears(self):
         rival = "- [delta](https://github.com/example/delta) - Prints which modules a change affects, as a table."
+        self.open(2, self.entry(self.GAMMA, "## Learning\n\n"))
         self.decided()
+        self.open(2, self.entry(rival, "## Learning\n\n"))
+        self.assert_flagged("#2, which adds the similar project delta, changed")
         self.open(2, self.entry(self.GAMMA, "## Learning\n\n"))
         self.assert_stands()
         self.open(3, self.entry(rival, "## Learning\n\n"))
@@ -573,6 +657,69 @@ class DecisionTests(Backlog):
         self.assert_stands()
         self.commit({"README.md": README.replace("Terraform files.\n", f"Terraform files.\n{rival}\n")})
         self.assert_flagged("a similar project, delta, was added to the list")
+
+    def test_similar_project_that_was_already_there(self):
+        rival = "- [delta](https://github.com/example/delta) - Prints which modules a change affects, as a table."
+        self.open(2, self.entry(rival, "## Learning\n\n"))
+        self.decided()  # the report showed it, so it does not reopen the decision
+        del self.pulls["2"]
+        self.commit({"README.md": README.replace("Terraform files.\n", f"Terraform files.\n{rival}\n")})
+        self.assert_flagged("a similar project, delta, was added to the list")
+
+    def test_text_outside_the_entry_is_part_of_the_decision(self):
+        self.decided()
+        self.open(1, {"README.md": self.entry(self.BETA)["README.md"].replace("# List", "# List\n\nBuy [this](https://x.example).")})
+        self.assert_flagged("README text was added to it")
+
+    def test_facts_that_appear_or_vanish(self):
+        link = "https://github.com/example/terraform-provider-beta"
+        registry = {"state": "ok", "terraform": "1.0.0", "opentofu": "1.0.0"}
+        self.repository["name"] = "example/terraform-provider-beta"
+        with patch.object(review_prs, "registry_facts", side_effect=lambda *_: dict(registry)):
+            self.decided(f"- [beta]({link}) - Prints which modules a change affects.")
+            registry.update(terraform=None, opentofu=None)
+            record = self.review(refresh=True)["1"]
+        self.assertIn("registries: terraform, opentofu → none", " ".join(record["reconsider"]))
+
+    def test_link_outage_is_not_a_dead_link(self):
+        self.decided()
+        for why, expected in (("503 Service Unavailable", []), ("Connection failed", []),
+                              ("404 Not Found", ["new evidence about placement of beta (broken link: no → yes)"])):
+            with self.subTest(why=why), patch.object(
+                    check_new_links, "check_urls", lambda urls, _, why=why: ([f"{url}: {why}" for url in urls], [])):
+                self.assertEqual(self.review(refresh=True)["1"]["reconsider"], expected)
+
+    def test_link_that_breaks_the_report_is_checked_alone(self):
+        self.open(1, self.entry(self.BETA))
+        self.open(2, self.entry("- [gamma](https://site.example/tool.) - Draws a plan as a tree."))
+
+        def check(urls, _):
+            if any(url.endswith(".") for url in urls):
+                raise ValueError("Lychee report is incomplete")
+            return [], []
+        with patch.object(check_new_links, "check_urls", check):
+            records = self.review()
+        self.assertEqual([record["links"]["status"] for record in records.values()], ["passed", "review"])
+
+    def test_two_links_into_one_page(self):
+        lines = [f"- [{name}](https://site.example/tool#{name}) - {text}" for name, text in (
+            ("beta", "Prints which modules a change affects."), ("gamma", "Draws a plan as a tree."))]
+        entries = {name: {"outcome": "accept"} for name in ("beta", "gamma")}
+        self.decided(*lines, entries=entries)
+        self.assertIn("same name", review_decisions.invalid(DECISION, self.twins()))
+
+    def twins(self):
+        self.open(1, self.entry("- [beta](https://a.example) - Prints modules.\n- [beta](https://b.example) - Draws plans."))
+        return self.review()["1"]
+
+    def test_draft_and_objection_are_not_ready(self):
+        self.decided()
+        review = {"author": {"login": "other", "__typename": "User"}, "authorAssociation": "COLLABORATOR",
+                  "state": "CHANGES_REQUESTED", "submittedAt": "2026-01-01T00:00:00Z", "commit": {"oid": self.pulls["1"]["headRefOid"]}}
+        self.pulls["1"]["reviews"] = {"nodes": [review]}
+        self.assertEqual(self.review()["1"]["blockers"], ["independent"])
+        self.pulls["1"].update(reviews={"nodes": []}, isDraft=True)
+        self.assertIn("draft", self.review()["1"]["blockers"])
 
     def test_listed_alternative_changes(self):
         alternative = {"name": "alpha", "url": "https://github.com/example/alpha", "difference": "Formats files."}
@@ -608,10 +755,20 @@ class DecisionTests(Backlog):
             read.return_value = {"state": "missing"}
             self.assert_flagged("new evidence about usability of beta (document: yes → no)", refresh=True)
 
+    def test_reply_between_the_report_and_the_decision(self):
+        self.open(1, self.entry(self.BETA))
+        self.runs["1"] = GREEN
+        self.review()
+        said = (review_prs.now() + timedelta(minutes=1)).isoformat()
+        self.pulls["1"]["comments"] = {"nodes": [{"author": {"login": "someone", "__typename": "User"}, "createdAt": said}]}
+        self.decide(1)
+        with patch.object(review_prs, "now", return_value=review_prs.now() + timedelta(minutes=9)):
+            self.assert_flagged("the author replied")
+
     def test_author_replies_or_reopens(self):
         self.decided()
         later = "2999-01-01T00:00:00Z"
-        maintainer = {"author": {"login": "maintainer", "__typename": "User"}, "createdAt": later}
+        maintainer = {"author": {"login": "maintainer", "__typename": "User"}, "authorAssociation": "OWNER", "createdAt": later}
         self.pulls["1"]["comments"] = {"nodes": [maintainer]}
         self.assert_stands()
         self.pulls["1"]["comments"] = {"nodes": [{**maintainer, "author": {"login": "someone", "__typename": "User"}}]}
@@ -630,14 +787,43 @@ class DecisionTests(Backlog):
         self.decided()
         self.repository["license"] = "BUSL-1.1"
         self.review(refresh=True)
-        with patch("sys.argv", ["review_prs.py", "1", "--confirm", "Still fine.", "--data", str(self.data), "--repository",
-                                "example/list"]), contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()), \
-                patch.object(review_prs.Mirror, "__init__", self.local_mirror(review_prs.Mirror.__init__)):
-            review_prs.main()
+        self.command("1", "--confirm", "Still fine.")
         self.assert_stands()
         decision = json.loads((self.data / "decisions.json").read_text())["1"]
         self.assertEqual([old["recommendation"] for old in decision["history"]], ["Include it."])
+
+    def command(self, *arguments):
+        """Run the command line against the local repository. Return what it said when it refused."""
+        said = io.StringIO()
+        with patch("sys.argv", ["review_prs.py", *arguments, "--data", str(self.data), "--repository", "example/list"]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said), \
+                patch.object(review_prs.Mirror, "__init__", self.local_mirror(review_prs.Mirror.__init__)):
+            try:
+                review_prs.main()
+            except SystemExit:
+                return said.getvalue()
+        return ""
+
+    def test_rejected_decision_changes_nothing(self):
+        self.decided()
+        path = self.data / "decisions.json"
+        before = path.read_text()
+        full = ["1", "--decide", "accept", "--action", "Merge.", *(
+            part for field in ("recommendation", "for", "against") for part in ("--set", f"{field}=x"))]
+        self.assertIn("missing against", self.command(*full[:-2]))
+        self.assertIn("compared with 9", self.command(*full, "--compared", "9"))
+        self.assertIn("review it first", self.command("7", *full[1:]))
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(self.command(*full), "")
+        self.assertEqual(json.loads(path.read_text())["1"]["recommendation"], "x")
+
+    def test_unusable_decision_does_not_stop_the_run(self):
+        self.open(1, self.entry(self.BETA))
+        self.review()
+        self.decide(1, against="")
+        with contextlib.redirect_stderr(io.StringIO()):
+            record = self.review()["1"]
+        self.assertEqual((record["outcome"], record["gaps"]), (None, ["The recorded decision is not used: missing against."]))
 
     def local_mirror(self, original):
         def start(mirror, *arguments):
@@ -685,7 +871,8 @@ class DecisionTests(Backlog):
 
     def test_closing_for_inactivity_waits_for_the_author(self):
         self.open(1, self.entry(self.BETA))
-        asked = {"author": {"login": "maintainer", "__typename": "User"}, "createdAt": "2026-01-01T00:00:00Z"}
+        asked = {"author": {"login": "maintainer", "__typename": "User"}, "authorAssociation": "MEMBER",
+                 "createdAt": "2026-01-01T00:00:00Z"}
         self.pulls["1"]["comments"] = {"nodes": [asked]}
         self.review()
         self.decide(1, outcome="changes", draft="Please say what it does.")

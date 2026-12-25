@@ -76,7 +76,8 @@ class EntrypointTests(unittest.TestCase):
             output = io.StringIO()
             with patch("sys.argv", ["review_entries.py", "base", "head", str(event_path)]), patch(
                 "review_entries.subprocess.check_output",
-                side_effect=lambda command, text: BASE if command[-1].startswith("base:") else BASE + hostile,
+                side_effect=lambda command: ("" if command[1] == "diff" else
+                                             BASE if command[-1].startswith("base:") else BASE + hostile).encode(),
             ), patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)}), \
                     contextlib.redirect_stdout(output):
                 self.assertIsNone(main())

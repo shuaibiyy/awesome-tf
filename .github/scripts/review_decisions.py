@@ -27,6 +27,7 @@ UNDECIDED = "Not reviewed"
 # What has to happen before a decision can be carried out. The first match is shown first.
 READINESS = {
     "review": "Needs a first review",
+    "draft": "Still a draft",
     "reevaluate": "Needs re-evaluation",
     "author": "Waiting for author",
     "independent": "Waiting for independent review",
@@ -70,12 +71,16 @@ def invalid(decision, record=None):
         needed += ["for", "against"]
     if lacking := [name for name in needed if not decision.get(name)]:
         return f"missing {', '.join(lacking)}"
+    if any(not str(number).isdigit() for number in decision.get("compared", [])):
+        return "compared must be a list of pull request numbers"
     entries = decision.get("entries", {})
     if wrong := [name for name, entry in entries.items() if entry.get("outcome", outcome) not in OUTCOMES]:
         return f"unknown outcome for {', '.join(wrong)}"
     if outcome in ("accept", "edits"):
         # One pull request merges all of its entries, so each needs its own judgment.
         added = [item["name"] for item in projects or [] if item["change"] == "added"]
+        if len(set(added)) < len(added):
+            return "two entries have the same name, so ask for names that tell them apart"
         if len(added) > 1 and (missing := [name for name in added if not entries.get(name, {}).get("outcome")]):
             return f"no separate outcome for {', '.join(missing)}"
         allowed = ("accept",) if outcome == "accept" else ("accept", "edits")
@@ -91,12 +96,13 @@ def key_of(url):
 
 
 def item_key(item):
-    return key_of(item["url"]) if item["url"] else "files"
+    return f"{item['name']} {item['url']}"
 
 
 def proposal(record):
     """Return what the pull request adds or changes, without line numbers or its place in history."""
-    return {item_key(item): {"name": item["name"], "digest": item["digest"]} for item in record["items"]}
+    return {item_key(item): {"name": item["name"], "digest": item["digest"], "address": item["url"] and key_of(item["url"])}
+            for item in record["items"]}
 
 
 def compared(decision):
@@ -111,20 +117,19 @@ def listing(entries):
     return {key_of(entry.url): digest(entry.text, entry.section) for entry in entries}
 
 
-def pin(record, records, decision, listed, moment):
+def pin(record, records, decision, listed):
     """Keep what a decision was based on: the submission, the evidence and what it was compared with."""
     near = [other for item in record["items"] for other in ((item["closest"] or {}).get("master") or [])[:2]]
     known = [key_of(item["url"]) for item in decision.get("alternatives") or near if item.get("url")]
     return {
-        "format": FORMAT, "at": moment.isoformat(), "date": str(moment.date()),
+        # What the author said after the report was read has not been considered.
+        "format": FORMAT, "at": record["read"], "date": record["read"][:10],
         "head": record["revision"]["head"], "base": record["revision"]["base"],
         "metadata": record["metadata"], "checklist": CHECKLIST, "proposal": proposal(record),
         "evidence": {item_key(item): item["basis"] for item in record["items"]},
         "compared": {number: proposal(records[number]) for number in compared(decision) if number in records},
         "listed": {key: listed[key] for key in known if key in listed},
-        "nearby": sorted({key_of(other["url"]) for item in record["items"]
-                          for other in (item["closest"] or {}).get("pulls") or []}),
-        "newest": max(map(int, records)),
+        "open": {number: digest(proposal(other)) for number, other in records.items()},
     }
 
 
@@ -178,31 +183,37 @@ def reconsider(record, records, decision, listed, earlier):
         reasons.append("the author replied")
     for number, before in was["compared"].items():
         if number not in records:
-            outcome = "is on the list now" if before.keys() & listed.keys() else "was closed"
+            merged = any(entry["address"] in listed for entry in before.values())
+            outcome = "is on the list now" if merged else "was closed"
             reasons.append(f"#{number}, which it was compared with, {outcome}")
         elif records[number]["merge"] != "unknown" and proposal(records[number]) != before:
             reasons.append(f"#{number}, which it was compared with, changed")
     for key, before in was["listed"].items():
         if listed.get(key) != before:
             reasons.append(f"the listed entry for {key} {'changed' if key in listed else 'was removed'}")
-    reasons += overlaps(record, was, listed, earlier)
+    reasons += overlaps(record, records, was, earlier)
     if (due := decision.get("revisit")) and due <= str(datetime.fromisoformat(record["read"]).date()):
         reasons.append(f"its revisit date, {due}, has come")
     return reasons, affected
 
 
-def overlaps(record, was, listed, earlier):
-    """Name similar projects that did not exist for the reviewer when the decision was made."""
-    seen = set(was["nearby"]) | {key for pull in was["compared"].values() for key in pull}
+def overlaps(record, records, was, earlier):
+    """Name similar projects that are new, or that said something else when the decision was made."""
+    known = {entry["address"] for pull in was["compared"].values() for entry in pull.values()}
     found = []
     for item in record["items"]:
         closest = item["closest"] or {}
         for other in closest.get("pulls") or []:
-            if other["score"] >= OVERLAP and int(other["where"].strip("#")) > was["newest"]:
-                found.append(f"a similar project, {other['name']}, was submitted in {other['where']}")
+            number = other["where"].strip("#")
+            if other["score"] < OVERLAP or number in was["compared"] or records[number]["merge"] == "unknown":
+                continue
+            if number not in was["open"]:
+                found.append(f"a similar project, {other['name']}, was submitted in #{number}")
+            elif was["open"][number] != digest(proposal(records[number])):
+                found.append(f"#{number}, which adds the similar project {other['name']}, changed")
         for other in closest.get("master") or []:
             key = key_of(other["url"])
-            if other["score"] >= OVERLAP and earlier is not None and key not in earlier and key not in seen:
+            if other["score"] >= OVERLAP and earlier is not None and key not in earlier and key not in known:
                 found.append(f"a similar project, {other['name']}, was added to the list")
     return list(dict.fromkeys(found))
 
@@ -216,6 +227,10 @@ def blockers(record):
     found = {"reevaluate": bool(record["reconsider"]), "author": outcome == "changes",
              "independent": bool(decision.get("independent")), "judgment": outcome == "maintainer",
              "held": outcome == "defer" or bool(decision.get("hold")), "edits": outcome == "edits"}
+    if outcome in ("accept", "edits"):
+        review = record["human"]
+        found["draft"] = record["draft"]
+        found["independent"] |= review["state"] == "changes_requested" and review["current"]
     if outcome != "decline":
         found |= {"conflict": record["merge"] == "conflict", "approval": hosted == "approval",
                   "ci": hosted not in ("success", "approval") and record["merge"] != "conflict"}
