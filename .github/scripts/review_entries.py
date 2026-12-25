@@ -464,10 +464,11 @@ def next_step(record, links):
     return {"by": "reviewer", "action": "Open the project and record its purpose and value. Nothing here did that."}
 
 
-def assess(submission, base_markdown, head_markdown, changes=None, *, conflict=False, rivals=None,
+def assess(submission, base_markdown, head_markdown, changes=None, *, conflict=False, listed=None, rivals=None,
            links=None, inspect=None):
     """Build the review record for one pull request.
 
+    listed is master's README when the base is older, as it is for a branch with a conflict.
     rivals lists entries from other open pull requests, or is None when they were not compared.
     changes comes from changed_files. links is None when no link check ran. inspect returns checks backed by looking at the project.
     """
@@ -484,7 +485,7 @@ def assess(submission, base_markdown, head_markdown, changes=None, *, conflict=F
     # Submission-wide findings are attached to the first new entry but apply to all of them.
     shared = {finding.rule for finding in findings if finding.rule in RULES["disclosure"]}
     master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, section=entry.section,
-                         where=f"line {entry.line}") for entry in base)
+                         where=f"line {entry.line}") for entry in (parse(listed) if listed else base))
     pulls = None if rivals is None else Corpus(rivals)
     items = []
     for change in compared:

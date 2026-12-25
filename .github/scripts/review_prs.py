@@ -46,6 +46,7 @@ OUTDATED = timedelta(days=30)  # after this, an outage is no longer a reason to 
 MOST_ENTRIES = 20  # projects read for one pull request
 FRESH_PROBLEM = timedelta(days=1)  # look again soon at anything that failed or was blocked
 APPROVAL_WINDOW = timedelta(days=30)
+LONGEST_PAUSE = 330  # seconds; GitHub usually asks for up to five minutes when an account is busy
 FIXED = ("scan:", "tree:")  # named after their content, so what was read once never goes stale
 EVIDENCE = 2  # bump when the facts kept about a project change shape, so older ones are read again
 
@@ -135,11 +136,12 @@ def request(*arguments):
         if not limited:
             return status, body
         pause = int(headers.get("retry-after", 0))
-        if not 0 < pause <= 60 or attempt == 2:
-            reset = headers.get("x-ratelimit-reset", "")
-            until = f"after {review_report.local_time(datetime.fromtimestamp(int(reset), timezone.utc).isoformat())} " \
-                "New York time" if reset.isdigit() else "later"
-            raise QuotaUsed(f"GitHub's quota is used up. Run this again {until}. Everything read so far is kept.")
+        if not 0 < pause <= LONGEST_PAUSE or attempt == 2:
+            reset = int(headers.get("x-ratelimit-reset", 0)) if not pause else now().timestamp() + pause
+            until = f"after {review_report.local_time(datetime.fromtimestamp(reset, timezone.utc).isoformat())} " \
+                "New York time" if reset else "in a few minutes"
+            raise QuotaUsed(f"GitHub asked for a pause. Run this again {until}. Everything read so far is kept.")
+        print(f"GitHub asked for a pause of {pause} seconds, so this run waits.", file=sys.stderr)
         time.sleep(pause)
 
 
@@ -1072,7 +1074,7 @@ class Review:
         if proposal:
             submission["merge"] = None if proposal["conflict"] else proposal["merge"]
             record = assess(submission, proposal["before"], proposal["after"], proposal["changes"],
-                            conflict=proposal["conflict"], rivals=rivals,
+                            conflict=proposal["conflict"], listed=self.mirror.show(snapshot["base"]), rivals=rivals,
                             links=links.result(proposal["before"], proposal["after"]),
                             inspect=lambda entry: inspector(entry) if entry in proposal["entries"][:MOST_ENTRIES] else {})
             if len(proposal["entries"]) > MOST_ENTRIES:
