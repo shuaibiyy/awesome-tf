@@ -1,0 +1,30 @@
+.github/maintenance.md
+  h_9df9c32c3f321d 28-31,34-36,69
+.github/scripts/review_decisions.py
+  h_9df9c32c3f321d 10,84-88
+.github/scripts/review_entries.py
+  h_9df9c32c3f321d 15-16,27-29,70,75,83,88-89,213-214,269,275-282,307,319-320,323,335,340-341,438-439,443,459,507-508,548
+.github/scripts/review_model.py
+  h_9df9c32c3f321d 16,30,41-74,187-204
+.github/scripts/review_prs.py
+  h_9df9c32c3f321d 29,53-68,74,83,250,360-361,428-431,452-461,512,519-522,586-599,931,982-983,995-997
+.github/scripts/review_report.py
+  h_9df9c32c3f321d 12,134-141,196-200,207-209,350-352,358
+.github/scripts/test_review_prs.py
+  h_9df9c32c3f321d 37,43-44,121,250-282,475,543-545,551,743-750
+.github/scripts/test_review_record.py
+  h_9df9c32c3f321d 12,92-93,100,115-148,167-171
+contributing.md
+  h_9df9c32c3f321d 14-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f00a659c0f4d8c59e9aeefefd8164e7b8e336ded",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
