@@ -100,10 +100,10 @@ Terraform enables you to safely and predictably create, change, and improve prod
 ## Learning and Studying
 
 - [Terraform Academy](https://www.terraformacademy.app) - Interactive Terraform / IaC learning platform with hands-on labs, certification prep (HashiCorp, AWS, GCP, Azure, Docker, Kubernetes, GitOps), AI coaching, and progress tracking. See also the [SRE Pro Tips blog](https://www.terraformacademy.app/protips/?cat=sre-pro-tips) and the mobile/PWA apps below.
+- [IT Playbook: Terraform on AWS](https://itplaybook.org/courses/terraform-aws-deep-dive/index.html) - Text course in 13 chapters with audio narration covering state, modules, providers, testing, CI and production operations, with AWS as the example provider. A [Google Cloud edition](https://itplaybook.org/courses/terraform-gcp-deep-dive/index.html) covers the same ground on GCP. Chapter 1 of each is free without an account. :heavy_dollar_sign:
 - [Terraform Terminal Simulator](https://devops-daily.com/games/terraform-terminal-simulator) - Practice init, plan, and apply in a simulated terminal in the browser. Free and open source, no signup.
 - [compliance.tf docs](https://compliance.tf/docs/) - Free reference that maps SOC 2, PCI DSS, HIPAA, NIST 800-53, CIS AWS and other framework controls to Terraform resource settings. Includes a [cookbook](https://compliance.tf/docs/cookbook/) of recipes for terraform-aws-modules users.
 - [DevOpsLesson Terraform Playground](https://devopslesson.com/playground/terraform) - Free browser-based Terraform simulator with guided HCL exercises and practice commands.
-- [IT Playbook: Terraform on AWS](https://itplaybook.org/courses/terraform-aws-deep-dive/index.html) - Text course in 13 chapters with audio narration covering state, modules, providers, testing, CI and production operations, with AWS as the example provider. A [Google Cloud edition](https://itplaybook.org/courses/terraform-gcp-deep-dive/index.html) covers the same ground on GCP. Chapter 1 of each is free without an account. :heavy_dollar_sign:
 
 ## Apps
 
