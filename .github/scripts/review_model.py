@@ -5,17 +5,21 @@ Automation may verify facts. It never answers a question of judgment: those chec
 """
 
 from collections import Counter
+from functools import lru_cache
+import hashlib
 import html
+import json
 import math
 import re
 
-SCHEMA = 1  # shape of the record
+SCHEMA = 2  # shape of the record
 CHECKLIST = "1"  # meaning of the checks; bump it to have recorded decisions looked at again
 
 VERIFIED, CONCERN, UNKNOWN, NOT_APPLICABLE = "verified", "concern", "unknown", "n/a"
 
-# Where the support for a status comes from, weakest first.
-CLAIM, INSPECTED, TESTED = "author claim", "inspected", "test run"
+# Where the support for a status comes from, weakest first. Documentation says what a project claims
+# to do; "inspected" means the source, a release or a registry was read; "test run" that it was tried.
+CLAIM, DOCUMENTED, INSPECTED, TESTED = "author claim", "documented", "inspected", "test run"
 
 ENTRY_CHECKS = {
     "purpose": "Who uses it, for which Terraform or OpenTofu task, with what input and result?",
@@ -31,15 +35,6 @@ FILE_CHECKS = {
     "pinning": "Are actions pinned to full commit hashes that match the named version?",
     "privileges": "Are triggers, permissions and safeguards unchanged or justified?",
     "compatibility": "Do the release notes and a hosted run support the change?",
-}
-
-QUEUES = {
-    "final": "Final review",
-    "candidate": "Recommended inclusion",
-    "changes": "Author changes required",
-    "judgment": "Maintainer judgment",
-    "close": "Close or defer",
-    "incomplete": "Insufficient evidence",
 }
 
 STOP = frozenset(
@@ -82,8 +77,17 @@ def tasks(text):
     return [name for name, pattern in TASKS.items() if pattern.search(prose)]
 
 
-def check(status, reason, basis="", evidence=()):
-    return {"status": status, "reason": reason, "basis": basis, "evidence": list(evidence)}
+def digest(*values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def check(status, reason, basis="", evidence=(), facts=None):
+    """Answer one check. facts are the things that would change the answer if they changed.
+
+    Leave out what moves by itself, such as dates, stars and counts, and anything that could not be read.
+    """
+    return {"status": status, "reason": reason, "basis": basis, "evidence": list(evidence),
+            **({"facts": facts} if facts else {})}
 
 
 def source(url, checked, note=""):
@@ -108,6 +112,7 @@ class Corpus:
         self.norms = [self.norm(count) for count in self.counts]
 
     @staticmethod
+    @lru_cache(maxsize=None)  # the list is compared again for every pull request
     def count(text, section):
         """Weigh a shared task or section more than a shared word. Small sections say the most."""
         return Counter(words(text)) + Counter({name: 3 for name in [*tasks(text), f"in {section}"]})

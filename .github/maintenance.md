@@ -4,11 +4,36 @@
 
 ## Each week
 
-1. **Refresh.** Run `python3 .github/scripts/review_prs.py --all` and open `report/index.html` in the data directory. Start with approvals that end soon and decisions marked "reconsider".
+1. **Refresh.** Run `python3 .github/scripts/review_prs.py --all` and open `report/index.html` in the data directory. Start with approvals that end soon and decisions that need another look.
 2. **Start checks.** GitHub ends a workflow that waits 30 days for approval. Read the diff first, and check that it changes only what the description says. Starting the checks does not accept the entry.
-3. **Review.** Open the project. Answer the unknown checks, compare it with the closest entries and other open submissions, and record the decision with `--decide`.
+3. **Review.** Open the project. Answer the unknown checks, compare it with the closest entries and other open submissions, and [record the decision](#decisions).
 4. **Reply once.** Ask for everything in one comment, with suggested wording. Do not send reminders; the next push or edit brings the pull request back into the report.
 5. **Merge one at a time.** Merge the commit you reviewed, wait for the checks on master, and thank the author. When declining, explain why and what would change the answer.
+
+## Decisions
+
+A decision is one of these. What has to happen before it can be carried out, such as a conflict or a waiting check, is shown next to it.
+
+| Decision | Use it when |
+|---|---|
+| `accept` | It belongs on the list as submitted. |
+| `edits` | It belongs on the list after a small fix that a maintainer can make. |
+| `changes` | The author has to change or show something first. |
+| `maintainer` | The evidence is in, and the answer is still a matter of judgment. |
+| `decline` | It does not belong on the list as it is. Say what would change that. |
+| `defer` | It cannot be judged now. Say what is missing. |
+
+Each one needs a one-sentence recommendation, the strongest reason for and against, and the next step. When a pull request adds several projects, decide on each of them.
+
+```sh
+python3 .github/scripts/review_prs.py 123 --decide accept --action "Merge." --set recommendation="Include it." \
+  --set for="Fills a gap." --set against="It is new." --set change="A listed tool gains the same feature."
+python3 .github/scripts/review_prs.py 123 --confirm "The new license is still open source."
+```
+
+A decision keeps what it was based on: the proposed text, the evidence, and the projects it was compared with. When one of those changes, the report says what changed and stops showing the decision as ready. Look again, then confirm or replace it. New stars, dates and unrelated commits do not count.
+
+Decisions are working notes. They stay in the data directory on your machine, and `review-backlog` never shows them.
 
 ## When something is stuck
 
@@ -19,6 +44,7 @@
 | "Update branch" is not available | Ask the author to merge master. Do not close and reopen the pull request, or push an empty commit. |
 | A neighboring entry causes a conflict | If the author allows edits, merge master into the branch and keep both entries in order. Do not change the author's text or rewrite their commits. |
 | A link is reported as unverified | Open it by hand. A blocked or rate-limited page does not mean that the project is gone. |
+| The run stops because the quota is used up | Run it again after the time it names. What was read is kept. |
 
 Entries are sorted, so merging one often conflicts with submissions next to it. Merge the ones without neighbors first, and hold an entry when it would block several authors who are still making changes.
 

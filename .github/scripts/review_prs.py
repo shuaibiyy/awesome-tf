@@ -7,10 +7,11 @@ they are fetched and compared, never run. Results go to a data directory outside
 
 import argparse
 import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-import hashlib
 import html
+import itertools
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,10 @@ from urllib.parse import urljoin, urlsplit
 import check_new_links
 from review_entries import assess, compare, parse
 from review_model import (
-    CHECKLIST, CONCERN, INSPECTED, QUEUES, TESTED, UNKNOWN, VERIFIED, check, kind_of, problems, source, words)
+    CHECKLIST, CONCERN, DOCUMENTED, INSPECTED, SCHEMA, UNKNOWN, VERIFIED, check, digest, kind_of, problems,
+    source, words)
+import review_decisions
+from review_decisions import OUTCOMES
 import review_report
 
 REPOSITORY = "shuaibiyy/awesome-tf"
@@ -35,6 +39,7 @@ BRANCH = "master"
 FRESH = timedelta(days=7)
 FRESH_PROBLEM = timedelta(days=1)  # look again soon at anything that failed or was blocked
 APPROVAL_WINDOW = timedelta(days=30)
+FIXED = ("scan:", "tree:")  # named after their content, so what was read once never goes stale
 EVIDENCE = 2  # bump when the facts kept about a project change shape, so older ones are read again
 
 # What a description may say a provider manages, and the resource names that would back it up.
@@ -48,15 +53,33 @@ MANAGED = {name: re.compile(pattern) for name, pattern in {
 PART_OF = re.compile(r"\b(\d+) (?:of|out of) (?:the |its |all )?(\d+)\b")
 DOCUMENTATION = re.compile(r"\b(?:docs?|documentation|guides?|reference)\b", re.I)
 
-PULLS = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+PULLS = """query($owner:String!,$name:String!,$after:String){rateLimit{cost} repository(owner:$owner,name:$name){
 pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
 pageInfo{hasNextPage endCursor} nodes{number title body url isDraft createdAt updatedAt headRefOid
-author{login __typename} reviews(last:20){nodes{author{login} state submittedAt commit{oid}}}
-comments(last:1){totalCount nodes{author{login} createdAt}}}}}}"""
+author{login __typename} reviews(last:20){nodes{author{login __typename} state submittedAt commit{oid}}}
+comments(last:20){totalCount nodes{author{login __typename} createdAt}}
+timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
+commits(last:1){nodes{commit{checkSuites(first:50){nodes{status conclusion checkRuns{totalCount}
+workflowRun{event url createdAt updatedAt workflow{name}}}}}}}}}}}"""
+
+# GitHub's own order of preference is .github, the root, then docs. Other names need a REST call.
+READMES = (".github/README.md", "README.md", "readme.md", "Readme.md", "README.rst", "README", "docs/README.md")
+PROJECT = """repository(owner:%s,name:%s){nameWithOwner isArchived stargazerCount pushedAt licenseInfo{spdxId}
+defaultBranchRef{target{oid}} releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
+tagName publishedAt isDraft releaseAssets{totalCount}}} """ + " ".join(
+    f'readme{index}:object(expression:"HEAD:{path}"){{... on Blob{{text}}}}' for index, path in enumerate(READMES)) + "}"
+BATCH = 20  # projects in one query; each batch costs about one point
 
 
 class Unavailable(Exception):
     """The answer could not be read. That says nothing about the project."""
+
+
+class QuotaUsed(Exception):
+    """GitHub asked for a pause that is too long to wait for. Nothing may be concluded from what is missing."""
+
+
+usage = Counter()  # what this run asked of GitHub
 
 
 def now():
@@ -67,24 +90,62 @@ def when(text):
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
-def digest(*values):
-    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
-
-
-def api(path, *arguments):
-    """Read from the GitHub API with gh. Return None for a definite 404."""
-    for attempt in range(4):
+def request(*arguments):
+    """Run one gh request and return (status, body). Wait when GitHub names a short pause, and stop for a long one."""
+    for attempt in range(3):
+        usage["requests"] += 1
         try:
-            result = subprocess.run(["gh", "api", path, *arguments], capture_output=True, text=True, timeout=60)
+            result = subprocess.run(["gh", "api", "--include", *arguments], capture_output=True, text=True, timeout=90)
         except subprocess.TimeoutExpired:
-            continue
-        if result.returncode == 0:
-            return json.loads(result.stdout)
-        if "HTTP 404" in result.stderr or "HTTP 451" in result.stderr:
-            return None
+            return None, ""
+        head, _, body = result.stdout.replace("\r\n", "\n").partition("\n\n")
+        status = re.match(r"HTTP/\S+ (\d+)", head)
+        status = int(status[1]) if status else None
+        headers = {name.lower(): value.strip() for name, _, value in (line.partition(":") for line in head.splitlines()[1:])}
+        limited = "RATE_LIMITED" in body if status == 200 else \
+            status in (403, 429) and (headers.get("x-ratelimit-remaining") == "0" or "rate limit" in body.lower())
+        if not limited:
+            return status, body
+        pause = int(headers.get("retry-after", 0))
+        if not 0 < pause <= 60 or attempt == 2:
+            reset = headers.get("x-ratelimit-reset", "")
+            until = f"after {review_report.local_time(datetime.fromtimestamp(int(reset), timezone.utc).isoformat())} " \
+                "New York time" if reset.isdigit() else "later"
+            raise QuotaUsed(f"GitHub's quota is used up. Run this again {until}. Everything read so far is kept.")
+        time.sleep(pause)
+
+
+def answered(*arguments):
+    """Return the first definite answer, trying a few times when GitHub does not give one."""
+    for attempt in range(4):
+        status, body = request(*arguments)
+        if status is not None and status < 500:
+            return status, body
         if attempt < 3:
             time.sleep(2 ** attempt)
-    raise Unavailable(f"GitHub API did not answer for {path.split('?')[0]}")
+    raise Unavailable("GitHub did not answer")
+
+
+def api(path):
+    """Read from the REST API. Return None for a definite 404."""
+    status, body = answered(path)
+    if status in (404, 451):
+        return None
+    if status != 200:
+        raise Unavailable(f"GitHub answered {status} for {path.split('?')[0]}")
+    return json.loads(body)
+
+
+def graphql(query, **variables):
+    """Read from the GraphQL API, which has its own quota. Something that does not exist is null."""
+    fields = [part for name, value in variables.items() if value for part in ("-f", f"{name}={value}")]
+    status, body = answered("graphql", "-f", f"query={query}", *fields)
+    answer = json.loads(body) if status == 200 else {}
+    wrong = [error for error in answer.get("errors", []) if error.get("type") != "NOT_FOUND"]
+    if not answer.get("data") or wrong:
+        raise Unavailable(f"GitHub could not answer a query: {wrong[0]['message'] if wrong else status}"[:200])
+    usage["points"] += answer["data"]["rateLimit"]["cost"]
+    return answer["data"]
 
 
 class Store:
@@ -111,8 +172,9 @@ class Store:
         item = self.stored(key)
         if not item:
             return None
-        limit = FRESH if item["value"].get("state") == "ok" else FRESH_PROBLEM
-        fresh = not self.refresh and now() - when(item["checked"]) < limit
+        good = item["value"].get("state") == "ok"
+        fixed = good and key.startswith(FIXED)
+        fresh = fixed or not self.refresh and now() - when(item["checked"]) < (FRESH if good else FRESH_PROBLEM)
         if self.offline or fresh or key in self.fetched:
             self.reused.add(key)
             return item
@@ -145,23 +207,47 @@ class Store:
         return self.keep(key, value)
 
 
-def repository_facts(slug):
-    repo = api(f"repos/{slug}")
-    if repo is None:
-        return {"state": "gone"}
-    releases = api(f"repos/{slug}/releases?per_page=5") or []
-    readme = api(f"repos/{slug}/readme") or {}
-    tree = api(f"repos/{slug}/git/trees/HEAD?recursive=1") or {}
+def read_projects(slugs, store):
+    """Return the facts about each repository, many in one query. Files are listed once for each commit."""
+    found = {}
+    for batch in itertools.batched(slugs, BATCH):
+        names = [slug.split("/") for slug in batch]
+        answer = graphql("query{rateLimit{cost} " + " ".join(
+            f"project{index}:{PROJECT % (json.dumps(owner), json.dumps(name))}" for index, (owner, name) in enumerate(names)) + "}")
+        for index, slug in enumerate(batch):
+            repo = answer[f"project{index}"]
+            found[slug] = project_facts(slug, repo, store) if repo else {"state": "gone"}
+    return found
+
+
+def project_facts(slug, repo, store):
+    commit = ((repo["defaultBranchRef"] or {}).get("target") or {}).get("oid")
+    readme, path = next(((repo[f"readme{index}"]["text"], path) for index, path in enumerate(READMES)
+                         if (repo[f"readme{index}"] or {}).get("text")), (None, None))
+    if readme is None and commit and (other := api(f"repos/{slug}/readme")):
+        readme, path = decode(other.get("content", "")), other["path"]
+    files = store.evidence(f"tree:{slug}@{commit}", lambda: file_facts(slug, commit))["value"] if commit else {}
+    if commit and files.get("state") != "ok":
+        raise Unavailable(f"the files of {slug} could not be listed")
+    return {
+        "state": "ok", "name": repo["nameWithOwner"], "archived": repo["isArchived"],
+        "license": (repo["licenseInfo"] or {}).get("spdxId"), "pushed": repo["pushedAt"] or "",
+        "commit": commit, "stars": repo["stargazerCount"],
+        "releases": [{"tag": item["tagName"], "date": item["publishedAt"], "assets": item["releaseAssets"]["totalCount"]}
+                     for item in repo["releases"]["nodes"] if not item["isDraft"]],
+        "readme": (readme or "")[:60000], "readme_path": path,
+        **{name: files.get(name, 0) for name in ("files", "tests", "terraform_files", "examples", "workflows")},
+        "resources": files.get("resources", []),
+    }
+
+
+def file_facts(slug, commit):
+    """Count what a commit contains. A commit never changes, so this is read once."""
+    tree = api(f"repos/{slug}/git/trees/{commit}?recursive=1") or {}
     paths = [item["path"] for item in tree.get("tree", [])]
     documented = re.compile(r"(?:^|/)docs/(?:resources|data-sources|r|d)/([\w-]+)\.(?:md|html\.markdown)$")
     return {
-        "state": "ok", "name": repo["full_name"], "archived": repo["archived"],
-        "license": (repo["license"] or {}).get("spdx_id"), "pushed": repo["pushed_at"],
-        "commit": tree.get("sha"), "stars": repo["stargazers_count"],
-        "releases": [{"tag": item["tag_name"], "date": item["published_at"], "assets": len(item["assets"])}
-                     for item in releases if not item["draft"]],
-        "readme": decode(readme.get("content", ""))[:60000], "readme_path": readme.get("path"),
-        "files": len(paths),
+        "state": "ok", "files": len(paths),
         "tests": sum(bool(re.search(r"_test\.|\.tftest\.|(?:^|/)test_|\.(?:test|spec)\.|(?:^|/)tests?/", path))
                      for path in paths),
         "terraform_files": sum(path.endswith((".tf", ".tf.json", ".hcl", ".tofu")) for path in paths),
@@ -286,16 +372,31 @@ class Inspector:
         self.store = store
         self.listed = {entry.name.lower(): entry for entry in listed if len(entry.name) > 4}
 
+    def prefetch(self, entries):
+        """Read the repositories that are due together. Whatever is still missing is read on its own later."""
+        slugs = dict.fromkeys(slug for entry in entries if (slug := github_slug(entry.url)))
+        due = [slug for slug in slugs if not self.store.cached(f"repo:{slug}")]
+        if not due or self.store.offline:
+            return
+        try:
+            for slug, facts in read_projects(due, self.store).items():
+                self.store.keep(f"repo:{slug}", facts)
+        except (Unavailable, KeyError, TypeError, ValueError) as error:
+            print(f"Reading projects one by one: {error}", file=sys.stderr)
+
+    def project(self, slug):
+        return self.store.evidence(f"repo:{slug}", lambda: read_projects([slug], self.store)[slug])
+
     def __call__(self, entry):
         slug = github_slug(entry.url)
         return self.repository(entry, slug) if slug else self.page(entry)
 
     def repository(self, entry, slug):
-        item = self.store.evidence(f"repo:{slug}", lambda: repository_facts(slug))
+        item = self.project(slug)
         facts, seen = item["value"], item["checked"]
         home = f"https://github.com/{slug}"
         if facts["state"] == "gone":
-            gone = check(CONCERN, "The repository was not found.", INSPECTED, [source(home, seen)])
+            gone = check(CONCERN, "The repository was not found.", INSPECTED, [source(home, seen)], {"found": False})
             return {"maintenance": gone, "usability": gone}
         if facts["state"] != "ok":
             missing = check(UNKNOWN, "The repository could not be read. That says nothing about the project.")
@@ -308,17 +409,22 @@ class Inspector:
         result = {"maintenance": self.upkeep(slug, facts, seen)}
         if readme is None:
             result["usability"] = check(UNKNOWN, "The linked path has no document that could be read. Open it.", INSPECTED,
-                                        [source(entry.url, seen)])
+                                        [source(entry.url, seen)], {"found": True, "document": False})
             return result
         proof = [source(address, read)]
         result["usability"] = self.usability(slug, facts, seen) if not path else self.guidance(readme, proof)
+        result["usability"]["facts"] |= {"found": True, "document": True}
         result["purpose"] = self.relevance(mentions(readme), len(readme), "README", proof)
-        if wrong := self.contradictions(entry, facts, readme):
-            result["accuracy"] = check(CONCERN, " ".join(wrong), INSPECTED, proof)
-        elif untraced := self.untraced(entry, facts, readme):
+        wrong, untraced = self.contradictions(entry, facts, readme), self.untraced(entry, facts, readme)
+        found = {"contradictions": wrong, "words not in the README": untraced}
+        if wrong:
+            result["accuracy"] = check(CONCERN, " ".join(wrong), DOCUMENTED, proof, found)
+        elif untraced:
             result["accuracy"] = check(
                 UNKNOWN, "Not found in the README or documented resources, so check these words first: "
-                + ", ".join(untraced[:8]) + ".", INSPECTED, proof)
+                + ", ".join(untraced[:8]) + ".", DOCUMENTED, proof, found)
+        else:
+            result["accuracy"] = check(UNKNOWN, "No reviewer has compared the claims with the project.", facts=found)
         return result
 
     def document(self, slug, path):
@@ -334,9 +440,11 @@ class Inspector:
         times = "only once" if count == 1 else f"{count} times"
         reason = f"The {place} mentions Terraform or OpenTofu {times}." if count else \
             f"The {place} never mentions Terraform or OpenTofu."
+        amount = {"mentions of Terraform": "none" if not count else "one" if count == 1 else "several"}
         if count <= 1 and length >= 2000:  # a short document says too little about anything
-            return check(CONCERN, f"{reason} Find out whether support for it is central or optional.", INSPECTED, evidence)
-        return check(UNKNOWN, f"{reason} No reviewer has recorded who this helps, and how.", INSPECTED, evidence)
+            return check(CONCERN, f"{reason} Find out whether support for it is central or optional.", DOCUMENTED,
+                         evidence, amount)
+        return check(UNKNOWN, f"{reason} No reviewer has recorded who this helps, and how.", DOCUMENTED, evidence, amount)
 
     def contradictions(self, entry, facts, readme):
         """Compare specific claims in the description with what the project documents."""
@@ -355,7 +463,7 @@ class Inspector:
         for claimed in re.findall(r"\b(?:archived|abandoned) ([\w.-]+)", prose, re.I):
             other = self.listed.get(claimed.lower().rstrip("."))
             if other and (slug := github_slug(other.url)):
-                state = self.store.evidence(f"repo:{slug}", lambda: repository_facts(slug))["value"]
+                state = self.project(slug)["value"]
                 if state["state"] == "ok" and not state["archived"]:
                     found.append(f"The entry calls {other.name} archived or abandoned, but its repository is not archived.")
         return found
@@ -368,12 +476,15 @@ class Inspector:
         note = f"last push {facts['pushed'][:10]}, {facts['stars']} stars"
         state = "; ".join([f"latest release {latest['tag']}" if latest else "no releases",
                            f"{facts['tests']} test files", f"license {facts['license'] or 'not detected'}"])
+        major = latest and re.search(r"\d+", latest["tag"])
+        found = {"found": True, "home": facts["name"].lower(), "archived": facts["archived"], "license": facts["license"],
+                 "release line": major[0] if major else "other" if latest else None}
         if facts["name"].lower() != slug.lower():
             return check(CONCERN, f"The repository moved to {facts['name']}.", INSPECTED,
-                         [source(f"https://github.com/{facts['name']}", seen, note)])
+                         [source(f"https://github.com/{facts['name']}", seen, note)], found)
         if facts["archived"]:
-            return check(CONCERN, "The repository is archived.", INSPECTED, [source(home, seen, note)])
-        return check(VERIFIED, f"{prefix}Not archived or moved; {state}.", INSPECTED, [source(home, seen, note)])
+            return check(CONCERN, "The repository is archived.", INSPECTED, [source(home, seen, note)], found)
+        return check(VERIFIED, f"{prefix}Not archived or moved; {state}.", INSPECTED, [source(home, seen, note)], found)
 
     def usability(self, slug, facts, seen):
         readme = f"https://github.com/{slug}/blob/{facts['commit'] or 'HEAD'}/{facts['readme_path'] or ''}"
@@ -387,7 +498,8 @@ class Inspector:
             if places:
                 return check(VERIFIED, f"Published on {' and '.join(places)}, with {len(facts['resources'])} "
                              "documented resources and data sources. Not run.", INSPECTED,
-                             [source(f"https://registry.terraform.io/providers/{namespace}/{name}", item["checked"])])
+                             [source(f"https://registry.terraform.io/providers/{namespace}/{name}", item["checked"])],
+                             {"registries": [key for key in ("terraform", "opentofu") if registry.get(key)]})
         return self.guidance(facts["readme"], [source(readme, seen)])
 
     @staticmethod
@@ -395,10 +507,12 @@ class Inspector:
         install = re.search(r"^#+.*\b(?:install|getting started|quick ?start|usage|set ?up|try it|run (?:it )?locally)",
                             readme, re.M | re.I)
         example = "```" in readme
-        if install and example:
-            return check(VERIFIED, "The README documents how to get it and shows an example. Not run.", INSPECTED, evidence)
-        lacking = " or ".join(name for name, found in (("install steps", install), ("an example", example)) if not found)
-        return check(UNKNOWN, f"The README does not obviously show {lacking}.", INSPECTED, evidence)
+        shown = {"install steps": bool(install), "an example": example}
+        if all(shown.values()):
+            return check(VERIFIED, "The README documents how to get it and shows an example. Not run.", DOCUMENTED,
+                         evidence, shown)
+        lacking = " or ".join(name for name, found in shown.items() if not found)
+        return check(UNKNOWN, f"The README does not obviously show {lacking}.", DOCUMENTED, evidence, shown)
 
     @staticmethod
     def untraced(entry, facts, readme):
@@ -416,22 +530,23 @@ class Inspector:
         facts, seen = item["value"], item["checked"]
         evidence = [source(entry.url, seen)]
         if facts["state"] == "gone":
-            gone = check(CONCERN, f"The page answered {facts['status']}.", INSPECTED, evidence)
+            gone = check(CONCERN, f"The page answered {facts['status']}.", INSPECTED, evidence, {"found": False})
             return {"maintenance": gone, "usability": gone}
         if facts["state"] != "ok":
             missing = check(UNKNOWN, "The page could not be read. That says nothing about the project.")
             return {"maintenance": missing, "usability": missing}
 
         guide = facts["documentation"]
-        if guide and guide["mentions"] >= 5:
+        covered = {"found": True, "Terraform documentation": bool(guide and guide["mentions"] >= 5)}
+        if covered["Terraform documentation"]:
             usability = check(VERIFIED, f"Its public documentation covers Terraform ({guide['mentions']} mentions). Not run.",
-                              INSPECTED, [source(guide["url"], seen)])
+                              DOCUMENTED, [source(guide["url"], seen)], covered)
         elif facts["mentions"] >= 10 and kind_of(entry.section, entry.name, entry.url) == "learning":
             usability = check(VERIFIED, f"The page is public and covers Terraform ({facts['mentions']} mentions). "
-                              "Its quality was not judged.", INSPECTED, evidence)
+                              "Its quality was not judged.", DOCUMENTED, evidence, covered)
         else:
             usability = check(UNKNOWN, "No public documentation about its Terraform support was found from this page. "
-                              "Try it to confirm that it works.", INSPECTED, evidence)
+                              "Try it to confirm that it works.", INSPECTED, evidence, covered)
         return {"maintenance": self.page_upkeep(entry, facts, seen, evidence), "usability": usability,
                 "purpose": self.relevance(facts["mentions"], facts["length"], "page", evidence)}
 
@@ -441,17 +556,18 @@ class Inspector:
 
         def plain(text):
             return re.sub(r"[^a-z0-9]", "", text.lower())
+        found = {"found": True, "site": host(facts["final"])}
         if host(facts["final"]) != host(entry.url):
-            return check(CONCERN, f"The page redirects to {host(facts['final'])}.", INSPECTED, evidence)
+            return check(CONCERN, f"The page redirects to {host(facts['final'])}.", INSPECTED, evidence, found)
         for slug in facts["repositories"]:
             # Pages link to many repositories. Only one that shares the entry's name is its own.
             if any(len(plain(part)) > 4 and plain(part) in plain(entry.name) for part in slug.split("/")):
-                item = self.store.evidence(f"repo:{slug}", lambda: repository_facts(slug))
+                item = self.project(slug)
                 if item["value"]["state"] == "ok":
                     return self.upkeep(slug, item["value"], item["checked"], f"The page links to {slug}. ")
         if facts["dated"]:
-            return check(VERIFIED, f"The page responds and is dated {facts['dated']}.", INSPECTED, evidence)
-        return check(UNKNOWN, "The page responds. Whether it is maintained was not checked.", INSPECTED, evidence)
+            return check(VERIFIED, f"The page responds and is dated {facts['dated']}.", INSPECTED, evidence, found)
+        return check(UNKNOWN, "The page responds. Whether it is maintained was not checked.", INSPECTED, evidence, found)
 
 
 class Mirror:
@@ -459,6 +575,7 @@ class Mirror:
 
     def __init__(self, root, repository):
         self.path, self.remote = Path(root) / "repo.git", f"https://github.com/{repository}.git"
+        self.shown = {}
         if not self.path.exists():
             subprocess.run(["git", "init", "-q", "--bare", str(self.path)], check=True)
 
@@ -472,11 +589,19 @@ class Mirror:
         self.git("fetch", "-q", "--no-tags", self.remote, f"+refs/heads/{BRANCH}:refs/heads/{BRANCH}",
                  *(f"+refs/pull/{number}/head:refs/pull/{number}" for number in numbers))
 
+    def heads(self):
+        """Return the commit of every fetched pull request."""
+        lines = self.git("for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/pull")[1].splitlines()
+        return dict(line.split() for line in lines)
+
     def has(self, commit):
         return self.git("cat-file", "-e", f"{commit}^{{commit}}", ok=(0, 1, 128))[0] == 0
 
     def show(self, revision, path="README.md"):
-        return self.git("show", f"{revision}:{path}")[1]
+        """Return a file at a commit or tree. Neither ever changes, so each is read once."""
+        if (revision, path) not in self.shown:
+            self.shown[revision, path] = self.git("show", f"{revision}:{path}")[1]
+        return self.shown[revision, path]
 
     def merge(self, base, head):
         """Return (before, after, conflict) revisions. A conflict yields the proposal, not a fake merge."""
@@ -549,52 +674,42 @@ def open_pulls(repository):
     owner, name = repository.split("/")
     pulls, after = [], None
     while True:
-        extra = ["-F", f"after={after}"] if after else []
-        page = api("graphql", "-f", f"query={PULLS}", "-F", f"owner={owner}", "-F", f"name={name}", *extra)
-        page = page["data"]["repository"]["pullRequests"]
+        page = graphql(PULLS, owner=owner, name=name, after=after)["repository"]["pullRequests"]
         pulls += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             return {str(pull["number"]): pull for pull in pulls}
         after = page["pageInfo"]["endCursor"]
 
 
-def workflow_runs(repository, pulls, store):
-    """Return the latest state of each workflow for each open head."""
-    heads = {pull["headRefOid"]: number for number, pull in pulls.items()}
-    since = min((pull["createdAt"][:10] for pull in pulls.values()), default=str(now().date()))
-    latest, page = {}, 1
-    while True:
-        batch = api(f"repos/{repository}/actions/runs?event=pull_request&created=%3E%3D{since}&per_page=100&page={page}")
-        for run in batch["workflow_runs"]:
-            number = heads.get(run["head_sha"])
-            key = (number, run["name"])
+def workflows(pull):
+    """Return the latest state of each workflow for the head of a pull request."""
+    latest = {}
+    for commit in pull.pop("commits", {}).get("nodes", []):
+        for suite in commit["commit"]["checkSuites"]["nodes"]:
+            run = suite["workflowRun"]
+            if not run or run["event"] != "pull_request":
+                continue
+            run = {"name": run["workflow"]["name"], "url": run["url"], "created": run["createdAt"],
+                   "updated": run["updatedAt"], "jobs": suite["checkRuns"]["totalCount"],
+                   "state": (suite["conclusion"] or suite["status"]).lower()}
             # Two events for one commit cancel each other, so a cancelled run never hides a finished one.
-            if number and (key not in latest or recency(run) > recency(latest[key])):
-                latest[key] = run
-        page += 1
-        if len(batch["workflow_runs"]) < 100 or page > 10:
-            break
-    states = {number: {} for number in pulls}
-    for (number, name), run in latest.items():
-        states[number][name] = describe_run(run, repository, store)
-    return states
+            if run["name"] not in latest or recency(run) > recency(latest[run["name"]]):
+                latest[run["name"]] = run
+    return {name: describe_run(run) for name, run in latest.items()}
 
 
 def recency(run):
-    return run["conclusion"] != "cancelled", run["created_at"]
+    return run["state"] != "cancelled", run["created"]
 
 
-def describe_run(run, repository, store):
-    state = {"url": run["html_url"], "created": run["created_at"], "state": run["conclusion"] or run["status"]}
+def describe_run(run):
+    state = {"url": run["url"], "created": run["created"], "state": run["state"]}
     if state["state"] == "action_required":
-        state |= {"state": "approval", "deadline": (when(run["created_at"]) + APPROVAL_WINDOW).isoformat()}
-    elif state["state"] == "failure":
-        jobs = store.evidence(f"jobs:{run['id']}", lambda: {
-            "state": "ok", "count": api(f"repos/{repository}/actions/runs/{run['id']}/jobs")["total_count"]})
-        if jobs["value"].get("count") == 0:
-            # Nothing ran. GitHub ends runs that wait 30 days, and runs whose pull request closes.
-            waited = when(run["updated_at"]) - when(run["created_at"])
-            state["state"] = "expired" if waited >= APPROVAL_WINDOW - timedelta(days=1) else "cancelled"
+        state |= {"state": "approval", "deadline": (when(run["created"]) + APPROVAL_WINDOW).isoformat()}
+    elif state["state"] == "failure" and not run["jobs"]:
+        # Nothing ran. GitHub ends runs that wait 30 days, and runs whose pull request closes.
+        waited = when(run["updated"]) - when(run["created"])
+        state["state"] = "expired" if waited >= APPROVAL_WINDOW - timedelta(days=1) else "cancelled"
     return state
 
 
@@ -620,75 +735,18 @@ def human_review(pull):
             "current": (last["commit"] or {}).get("oid") == pull["headRefOid"]}
 
 
-def statuses(record):
-    return digest([[item["name"], {name: item["inspected"][name]["status"] for name in sorted(item["inspected"])}]
-                   for item in record["items"]])
-
-
-def pin(record, records, decision):
-    """Name the exact submission and evidence that a decision was made on."""
-    rivals = {str(number): records[str(number)]["revision"]["head"]
-              for number in decision.get("compared", []) if str(number) in records}
-    return {"head": record["revision"]["head"], "metadata": record["metadata"], "checklist": CHECKLIST,
-            "statuses": statuses(record), "rivals": rivals, "date": str(now().date())}
-
-
-def stale_reasons(record, records, reviewed):
-    reasons = []
-    if reviewed["head"] != record["revision"]["head"]:
-        reasons.append("the branch changed")
-    if reviewed["metadata"] != record["metadata"]:
-        reasons.append("the title or description changed")
-    if reviewed["checklist"] != CHECKLIST:
-        reasons.append("the checklist changed")
-    if reviewed["statuses"] != statuses(record):
-        reasons.append("the evidence about the project changed")
-    for number, head in reviewed["rivals"].items():
-        if number not in records:
-            reasons.append(f"#{number}, which it was compared with, is no longer open")
-        elif records[number]["revision"]["head"] != head:
-            reasons.append(f"#{number}, which it was compared with, changed")
-    return reasons
-
-
-def default_queue(record):
-    """Place a pull request nobody has decided on. Only maintenance can skip a project review."""
-    if record["human"]["state"] == "approved" and record["human"]["current"]:
-        return "final"
-    if not record["items"]:
-        return "close" if record["merge"] == "clean" else "incomplete"
-    routine = all(item["change"] == "files" and all(result["status"] != CONCERN for result in item["checks"].values())
-                  for item in record["items"])
-    return "final" if routine and record["hosted"]["state"] == "success" else "incomplete"
-
-
-def apply_decision(record, records, decision):
-    """Lay a recorded human judgment over the facts, and flag it when the facts moved."""
-    record["decision"], record["reconsider"] = decision, []
-    record["queue"] = default_queue(record)
-    if not decision:
-        return
-    record["reconsider"] = stale_reasons(record, records, decision["reviewed"])
-    changed = decision["reviewed"]["head"] != record["revision"]["head"]
-    record["queue"] = "incomplete" if changed else decision["queue"]
-    record["next"] = {"by": record["next"]["by"], "action": "Review the new commits, then record a new decision."} \
-        if changed else {"by": decision.get("by", "maintainer"), "action": decision["action"]}
-    if changed:
-        return
-    for item in record["items"]:
-        answers = {**decision.get("checks", {}), **decision.get("entries", {}).get(item["name"], {}).get("checks", {})}
-        for name, answer in answers.items():
-            if name in item["checks"]:
-                item["checks"][name] = {"evidence": [], "basis": INSPECTED, **answer}
-
-
-def invalid_decision(decision):
-    needed = {"changes": ("draft",), "judgment": ("question", "for", "against"), "close": ("reopen",),
-              "incomplete": ("missing", "who"), "candidate": ("for",)}
-    if decision.get("queue") not in QUEUES:
-        return f"queue must be one of {', '.join(QUEUES)}"
-    lacking = [name for name in ("action", *needed.get(decision["queue"], ())) if not decision.get(name)]
-    return f"missing {', '.join(lacking)}" if lacking else None
+def activity(pull):
+    """Say when the author last spoke, when a maintainer last did, and when it was last reopened."""
+    author = (pull["author"] or {}).get("login")
+    said = {True: [], False: []}
+    for item in [*pull.get("comments", {}).get("nodes", []), *pull["reviews"]["nodes"]]:
+        who = item["author"] or {}
+        if who.get("__typename") != "Bot" and (moment := item.get("createdAt") or item.get("submittedAt")):
+            said[who.get("login") == author].append(moment)
+    replied, asked = max(said[True], default=None), max(said[False], default=None)
+    reopened = [node["createdAt"] for node in pull.get("timelineItems", {}).get("nodes", [])]
+    return {"replied": replied, "asked": asked if asked and asked > (replied or "") else None,
+            "reopened": max(reopened, default=None)}
 
 
 class Review:
@@ -696,6 +754,7 @@ class Review:
         self.repository = arguments.repository
         self.store = Store(arguments.data, arguments.offline, arguments.refresh)
         self.mirror = Mirror(arguments.data, arguments.repository)
+        self.listings = {}
 
     def refresh(self):
         """Read the open pull requests and their workflow states. Return what the last run saw."""
@@ -707,23 +766,22 @@ class Review:
         pulls = open_pulls(self.repository)
         self.mirror.update(pulls)
         # A push between the two requests would pair a description with the wrong commit.
-        moved = [number for number, pull in pulls.items()
-                 if self.mirror.git("rev-parse", f"refs/pull/{number}")[1].strip() != pull["headRefOid"]]
-        if moved:
+        heads = self.mirror.heads()
+        if any(heads.get(number) != pull["headRefOid"] for number, pull in pulls.items()):
             fresh = open_pulls(self.repository)
             pulls = {number: fresh.get(number, pull) for number, pull in pulls.items()}
-        snapshot = {"read": now().isoformat(), "repository": self.repository, "pulls": pulls,
-                    "base": self.mirror.git("rev-parse", f"refs/heads/{BRANCH}")[1].strip(),
-                    "runs": workflow_runs(self.repository, pulls, self.store)}
+        states = {number: workflows(pull) for number, pull in pulls.items()}
+        snapshot = {"read": now().isoformat(), "repository": self.repository, "pulls": pulls, "runs": states,
+                    "base": self.mirror.git("rev-parse", f"refs/heads/{BRANCH}")[1].strip()}
         self.store.write("snapshot.json", snapshot)
         return before, snapshot
 
     def proposals(self, snapshot):
         """Return the before and after README of every pull request, and the entries each one adds."""
         result = {}
-        base = snapshot["base"]
+        base, heads = snapshot["base"], self.mirror.heads()
         for number, pull in snapshot["pulls"].items():
-            if not self.mirror.has(pull["headRefOid"]):
+            if heads.get(number) != pull["headRefOid"] and not self.mirror.has(pull["headRefOid"]):
                 result[number] = None
                 continue
             before, after, conflict = self.mirror.merge(base, pull["headRefOid"])
@@ -747,26 +805,17 @@ class Review:
             proposals[number]["urls"] = set(scans[1]["urls"]) - set(scans[0]["urls"]) if all(scans) else set()
         links.check(set().union(*(proposals[number]["urls"] for number in readable)))
         inspector = Inspector(self.store, parse(self.mirror.show(snapshot["base"])))
+        entries = [entry for number in readable for entry in proposals[number]["entries"]]
+        inspector.prefetch(entries)
         with ThreadPoolExecutor(6) as pool:  # Fill the cache in parallel; records are built from it below.
-            list(pool.map(inspector, [entry for number in readable for entry in proposals[number]["entries"]]))
+            list(pool.map(inspector, entries))
         old_records = self.store.read("records.json", {})
         records = {number: record for number, record in old_records.items() if number in proposals}
         for number in wanted:
             records[number] = self.record(number, snapshot, proposals, links, inspector)
         links.directory.cleanup()
-        decisions = self.store.read("decisions.json", {})
-        for number, decision in decisions.items():
-            if number in records and "reviewed" not in decision:
-                if problem := invalid_decision(decision):
-                    sys.exit(f"decisions.json: #{number}: {problem}")
-                # The reviewer read the last report, so a push since then must show up as a change.
-                seen = old_records if number in old_records else records
-                decision["reviewed"] = pin(seen[number], seen, decision)
-        self.store.write("decisions.json", decisions)
+        self.decide(records, old_records, snapshot)
         for number, record in records.items():
-            for item in record["items"]:
-                item["checks"] = json.loads(json.dumps(item["inspected"]))
-            apply_decision(record, records, decisions.get(number))
             record["changed"] = self.changed(old_records.get(number), record)
         self.store.write("records.json", records)
         news = {"added": sorted(set(snapshot["pulls"]) - set(previous["pulls"]), key=int),
@@ -775,6 +824,56 @@ class Review:
                                                  "checklist": CHECKLIST, "news": news, "records": records})
         review_report.write(self.store.root / "report", snapshot, records, news)
         return records
+
+    def decisions(self):
+        """Read the recorded decisions, converting older ones. The first conversion keeps a copy."""
+        stored = self.store.read("decisions.json", {})
+        if any("outcome" not in decision for decision in stored.values()) and not self.store.read("decisions.v1.json"):
+            self.store.write("decisions.v1.json", stored)
+        return {number: review_decisions.upgrade(decision) for number, decision in stored.items()}
+
+    def replace(self, changes):
+        """Save decisions to be pinned by the next run, and keep a line about each one they replace."""
+        decisions = self.decisions()
+        for number, decision in changes.items():
+            history = []
+            if old := decisions.get(number):
+                history = [*old.get("history", []), {"outcome": old["outcome"], "recommendation": old["recommendation"],
+                                                     "date": old.get("reviewed", {}).get("date")}]
+            decisions[number] = {name: value for name, value in decision.items() if name != "reviewed"} | {"history": history}
+        self.store.write("decisions.json", decisions)
+
+    def decide(self, records, old_records, snapshot):
+        """Pin new decisions to what the reviewer read, and compare the others with what is true now."""
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            decisions = {}  # Reports from Actions are public, and decisions are working notes.
+        else:
+            decisions = self.decisions()
+        listed = self.listed(snapshot["base"])
+        for number, decision in decisions.items():
+            if number in records and "reviewed" not in decision:
+                # The reviewer read the last report, so a push since then must show up as a change.
+                read = old_records.get(number, {}).get("schema") == SCHEMA
+                seen = old_records if read else records
+                if problem := review_decisions.invalid(decision, seen[number]):
+                    sys.exit(f"decisions.json: #{number}: {problem}")
+                was = self.listed(seen[number]["revision"]["base"]) or listed
+                decision["reviewed"] = review_decisions.pin(seen[number], seen, decision, was, now())
+        if decisions:
+            self.store.write("decisions.json", decisions)
+        for number, record in records.items():
+            for item in record["items"]:
+                item["checks"] = json.loads(json.dumps(item["inspected"]))
+            record["read"] = snapshot["read"]
+            decision = decisions.get(number)
+            base = decision and decision["reviewed"].get("base")
+            review_decisions.apply(record, records, decision, listed, self.listed(base) if base else None)
+
+    def listed(self, base):
+        """Index the README of a commit on master, or return None when the commit is not available."""
+        if base not in self.listings:
+            self.listings[base] = review_decisions.listing(parse(self.mirror.show(base))) if self.mirror.has(base) else None
+        return self.listings[base]
 
     def record(self, number, snapshot, proposals, links, inspector):
         pull, proposal = snapshot["pulls"][number], proposals[number]
@@ -795,7 +894,8 @@ class Review:
                        "next": {"by": "maintainer", "action": "Run the review again. The commits could not be read."}}
         for item in record["items"]:
             item["inspected"] = item["checks"]
-        record["metadata"] = digest(pull["title"], pull["body"], pull["isDraft"])
+        record["metadata"] = digest(pull["title"], (pull["body"] or "").split(), pull["isDraft"])
+        record |= activity(pull)
         record["hosted"] = hosted(snapshot["runs"].get(number, {}))
         record["human"] = human_review(pull)
         record["created"] = pull["createdAt"]
@@ -806,12 +906,12 @@ class Review:
     @staticmethod
     def changed(old, new):
         """Name the inputs that differ from the last run, so a quiet run can be seen to be quiet."""
-        if not old:
+        if not old or old.get("schema") != SCHEMA:
             return ["new"]
         parts = {
             "base": lambda record: record["revision"]["base"], "branch": lambda record: record["revision"]["head"],
             "description": lambda record: record["metadata"], "checklist": lambda record: record["checklist"],
-            "evidence": lambda record: [statuses(record), record["links"]],
+            "evidence": lambda record: [[item["basis"] for item in record["items"]], record["links"]],
             "similar submissions": lambda record: [(item["closest"] or {}).get("pulls") for item in record["items"]],
             "workflows": lambda record: record["hosted"], "review": lambda record: record["human"],
             "decision": lambda record: record["decision"],
@@ -825,10 +925,12 @@ def main():
     parser.add_argument("--all", action="store_true", help="review every open pull request")
     parser.add_argument("--offline", action="store_true", help="use only saved data")
     parser.add_argument("--refresh", action="store_true", help="read all evidence again")
-    parser.add_argument("--decide", choices=QUEUES, help="record a decision for one pull request")
+    parser.add_argument("--decide", choices=OUTCOMES, help="record a decision for one pull request")
+    parser.add_argument("--confirm", metavar="NOTE", help="keep the recorded decisions after another look, and say why")
     parser.add_argument("--action", help="next action to record with --decide")
     parser.add_argument("--set", action="append", default=[], metavar="FIELD=TEXT",
-                        help="another decision field, such as for, against, question, draft or reopen")
+                        help="another decision field: recommendation, for, against, uncertain, change, question, "
+                             "draft, suggested, hold, independent or revisit")
     parser.add_argument("--repository", default=REPOSITORY)
     parser.add_argument("--data", default=os.environ.get("AWESOME_TF_REVIEWS",
                                                          Path.home() / ".local/share/awesome-tf-reviews"))
@@ -839,19 +941,27 @@ def main():
     if arguments.decide:
         if len(arguments.numbers) != 1:
             parser.error("--decide needs exactly one pull request")
-        decision = {"queue": arguments.decide, "action": arguments.action,
+        decision = {"outcome": arguments.decide, "action": arguments.action,
                     **dict(item.split("=", 1) for item in arguments.set)}
-        if problem := invalid_decision(decision):
+        if problem := review_decisions.invalid(decision):
             parser.error(problem)
-        decisions = review.store.read("decisions.json", {})
-        decisions[str(arguments.numbers[0])] = decision
-        review.store.write("decisions.json", decisions)
-    records = review.run(arguments.numbers)
+        review.replace({str(arguments.numbers[0]): decision})
+    elif arguments.confirm:
+        decisions = review.decisions()
+        if missing := [number for number in arguments.numbers if str(number) not in decisions]:
+            parser.error(f"no decision to confirm for {', '.join(map(str, missing))}")
+        review.replace({str(number): {**decisions[str(number)], "confirmed": arguments.confirm}
+                        for number in arguments.numbers})
+    try:
+        records = review.run(arguments.numbers)
+    except (QuotaUsed, Unavailable) as error:
+        sys.exit(f"Stopped: {error}")
     for number in arguments.numbers:
         print(review_report.details(records[str(number)]))
     store = review.store
     print(f"{len(records)} open pull requests. Evidence: {len(store.fetched)} read, "
-          f"{len(store.reused - store.fetched)} reused. "
+          f"{len(store.reused - store.fetched)} reused. GitHub: {usage['requests']} requests, "
+          f"{usage['points']} query points. "
           f"Changed since the last run: {sum(bool(record['changed']) for record in records.values())}.",
           file=sys.stderr)
     print(f"Report: {store.root / 'report' / 'index.md'}", file=sys.stderr)

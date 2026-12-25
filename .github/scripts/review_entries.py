@@ -11,8 +11,8 @@ from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from review_model import (
-    CHECKLIST, CLAIM, CONCERN, INSPECTED, NOT_APPLICABLE, SCHEMA, TESTED, UNKNOWN, VERIFIED, Corpus,
-    check, code_span, kind_of)
+    CHECKLIST, CLAIM, CONCERN, FILE_CHECKS, INSPECTED, NOT_APPLICABLE, SCHEMA, TESTED, UNKNOWN, VERIFIED, Corpus,
+    check, code_span, digest, kind_of)
 
 MARKER = ":heavy_dollar_sign:"
 ENTRY = re.compile(
@@ -74,6 +74,13 @@ ADVICE = {
     "site-name": "Name the page the link opens, not the whole site.",
     "thin": "Ask what the reader can do with it.",
     "tracking-url": "Ask for the canonical URL.",
+}
+
+# The check each prompt belongs to, so that a new prompt reopens the right answer.
+RULES = {
+    "purpose": {"thin"}, "value": {"duplicate"}, "accuracy": {"changed-description", "promotional", "comparative"},
+    "maintenance": {"changed-link"}, "disclosure": {"affiliation", "monetization"},
+    "placement": {"tracking-url", "same-name", "section", "site-name"}, "usability": set(),
 }
 
 
@@ -327,6 +334,15 @@ def entry_checks(change, rules, terms, links, inspected, conflict):
     return checks
 
 
+def basis(rules, links, inspected):
+    """Collect the facts behind each check, for comparison with the ones a decision was made on."""
+    found = {name: {"prompts": sorted(rules & related), **inspected.get(name, {}).get("facts", {})}
+             for name, related in RULES.items()}
+    if links and links["status"] in ("passed", "review", "failed"):
+        found["placement"]["broken link"] = links["status"] == "failed"
+    return found
+
+
 def file_item(diff):
     """Describe changes outside the README, or return None when there are none."""
     files = sorted({name for name in re.findall(r"^(?:---|\+\+\+) [ab]/(.+)$", diff, re.M)})
@@ -351,6 +367,8 @@ def file_item(diff):
     return {
         "change": "files", "name": f"{len(files)} other file{'s' * (len(files) > 1)}", "url": "", "line": 0,
         "section": "", "text": ", ".join(files), "kind": "maintenance", "closest": None,
+        # Line numbers move when master does, so only the changed lines identify a change.
+        "digest": digest(files, re.findall(r"^[+-].*", diff, re.M)), "basis": {name: {} for name in FILE_CHECKS},
         "checks": {
             "scope": check(UNKNOWN, "Compare the diff with the description."),
             "pinning": check(NOT_APPLICABLE, "No action references change.") if not uses else
@@ -411,6 +429,7 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
         rules = {finding.rule for finding in findings if finding.line == entry.line and change.kind != "removed"}
         rules |= shared if change.kind == "added" else set()
         own = {identity(entry.url)} | ({identity(old.url)} if old else set())
+        inspected = inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {}
         items.append({
             "change": change.kind, "name": entry.name, "url": entry.url, "line": entry.line,
             "section": entry.section, "text": entry.text,
@@ -420,9 +439,9 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
                 "master": master.closest(entry, lambda item: identity(item["url"]) in own),
                 "pulls": pulls and pulls.closest(entry, lambda item: False),
             },
-            "checks": entry_checks(change, rules, terms, links,
-                                   inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {},
-                                   conflict),
+            "digest": digest(change.kind, entry.name, entry.url, entry.text, entry.section),
+            "basis": basis(rules, links, inspected),
+            "checks": entry_checks(change, rules, terms, links, inspected, conflict),
         })
     if files := file_item(diff):
         items.append(files)
