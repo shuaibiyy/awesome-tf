@@ -8,11 +8,19 @@ import re
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
-from review_model import QUEUES, UNKNOWN, escape_markdown, tasks
+from review_decisions import OUTCOMES, READINESS, UNDECIDED, inactive_from, uncertain
+from review_model import UNKNOWN, escape_markdown, tasks
 
 NEW_YORK = ZoneInfo("America/New_York")
 KINDS = {"provider": "Providers", "module": "Modules and examples", "tool": "Tools", "platform": "Platforms",
          "learning": "Learning", "maintenance": "Repository maintenance"}
+# What a maintainer can do now comes first, and what waits for someone else last.
+QUEUES = {
+    "Ready to merge": ("ready",), "Recommended decline": ("close",), "Needs editorial edits": ("edits",),
+    "Needs maintainer judgment": ("judgment",), "Needs re-evaluation": ("reevaluate",), "Needs a first review": ("review",),
+    "Technically blocked": ("conflict", "approval", "ci"), "Waiting for independent review": ("independent",),
+    "On hold": ("held",), "Waiting for author": ("author", "draft")}
+WAITING = ("Waiting for independent review", "On hold", "Waiting for author")
 HOSTED = {"success": "green", "failure": "failed", "approval": "needs approval", "expired": "expired, never ran",
           "cancelled": "cancelled, never ran", "none": "no run found"}
 
@@ -41,6 +49,11 @@ def fenced(text):
 
 def note(record):
     return record["decision"] or {}
+
+
+FIELDS = (("Strongest reason to include it", "for"), ("Strongest reason against", "against"),
+          ("Question to settle", "question"), ("What would change this", "change"), ("On hold because", "hold"),
+          ("Needs someone independent because", "independent"), ("Look again on", "revisit"))
 
 
 def group(record):
@@ -81,7 +94,26 @@ def concerns(record):
         listed += [f"{finding['rule']}: {finding['message']}" for finding in record["findings"]]
     if record["links"] and record["links"]["failures"]:
         listed += [f"Link check: {failure}" for failure in record["links"]["failures"]]
-    return listed + [f"Reconsider: {reason}." for reason in record.get("reconsider", [])]
+    return listed
+
+
+def outcome(record):
+    return OUTCOMES.get(record["outcome"], UNDECIDED)
+
+
+def readiness(record):
+    """Say what stands in the way, most urgent first."""
+    state = HOSTED.get(record["hosted"]["state"], record["hosted"]["state"])
+    text = [READINESS[name] + (f" ({state})" if name == "ci" else "") for name in record["blockers"]]
+    if day := inactive_from(record):
+        text.append(f"no answer since the last request; may be closed from {day:%b %-d}")
+    return "; ".join(text)
+
+
+def recommendation(record):
+    if note(record):
+        return note(record)["recommendation"]
+    return f"{UNDECIDED}. {record['next']['action']}"
 
 
 def facts(record):
@@ -100,13 +132,15 @@ def projects(record):
 
 
 def arranged(records):
-    """Yield each queue with its groups, so similar submissions sit together."""
-    for queue, title in QUEUES.items():
-        groups = {}
-        for record in sorted(records.values(), key=lambda record: record["number"]):
-            if record["queue"] == queue:
-                groups.setdefault(group(record), []).append(record)
-        yield queue, title, dict(sorted(groups.items()))
+    """Return each queue with its records. Similar submissions sit next to each other."""
+    ordered = sorted(records.values(), key=lambda record: (group(record), record["number"]))
+    return {title: found for title, states in QUEUES.items()
+            if (found := [record for record in ordered if record["blockers"][0] in states])}
+
+
+def news_of(record):
+    """Say what differs from the last run. The list itself moves with every merge, so that is left out."""
+    return [name for name in record.get("changed", []) if name not in ("base", "new")]
 
 
 def deadlines(records):
@@ -118,17 +152,25 @@ def details(record):
     """Render one record in full."""
     decision, state = note(record), facts(record)
     lines = [f"# {link(f'#{record['number']}', record['url'])} {escape_markdown(record['title'])}", "",
-             f"**{QUEUES[record['queue']]}** · {escape_markdown(group(record))}"
+             f"**{outcome(record)}** · {escape_markdown(readiness(record))} · {escape_markdown(group(record))}"
              + (" · draft" if record["draft"] else ""), "",
-             f"**Next ({record['next']['by']}):** {escape_markdown(record['next']['action'])}", "",
-             escape_markdown(described(record)), ""]
+             escape_markdown(recommendation(record)), "",
+             f"**Next ({escape_markdown(record['next']['by'])}):** {escape_markdown(record['next']['action'])}", ""]
+    if record["reconsider"]:
+        lines += ["**What changed since the decision**", "",
+                  *(f"- {escape_markdown(reason)}" for reason in record["reconsider"]), ""]
+    lines += [f"**What it is:** {escape_markdown(described(record))}", ""]
     if projects(record):
         lines += ["Project: " + ", ".join(link(item["name"], item["url"]) for item in projects(record)), ""]
-    for title, key in (("Strongest case for inclusion", "for"), ("Strongest case against", "against"),
-                       ("Question to settle", "question"), ("Reconsider when", "reopen"), ("Missing", "missing"),
-                       ("Who can resolve it", "who"), ("Hold", "hold")):
+    for title, key in FIELDS:
         if decision.get(key):
             lines += [f"**{title}:** {escape_markdown(decision[key])}", ""]
+    if decision and (doubts := uncertain(record)):
+        lines += [f"**Still uncertain:** {escape_markdown(' '.join(doubts))}", ""]
+    if entries := {name: entry for name, entry in decision.get("entries", {}).items() if entry.get("outcome")}:
+        lines += ["**Each entry**", "", *(f"- {escape_markdown(name)}: {OUTCOMES[entry['outcome']]}. "
+                                          f"{escape_markdown(entry.get('recommendation', ''))}"
+                                          for name, entry in entries.items()), ""]
     for title, key in (("Suggested entry", "suggested"), ("Draft reply", "draft")):
         if decision.get(key):
             lines += [f"**{title}**", "", *fenced(decision[key])]
@@ -149,7 +191,10 @@ def details(record):
             proof = ", ".join(link(entry.get("note") or urlsplit(entry["url"]).netloc, entry["url"])
                               + (f" ({entry['checked'][:10]})" if entry.get("checked") else "")
                               for entry in result["evidence"])
-            lines.append(f"| {name} | {result['status']} | {escape_markdown(result['reason'])} | {result['basis']} | {proof} |")
+            reason = escape_markdown(result["reason"])
+            if earlier := result.get("earlier"):
+                reason += f" Answered before this changed: {earlier['status']}, {escape_markdown(earlier['reason'])}"
+            lines.append(f"| {name} | {result['status']} | {reason} | {result['basis']} | {proof} |")
         lines.append("")
     if decision.get("evidence"):
         lines += ["**Evidence**", "", *(f"- {link(entry['note'], entry['url'])}, {entry.get('checked', '')}"
@@ -163,49 +208,58 @@ def details(record):
     lines += ["", f"Head {str(revision['head'])[:12]}, base {str(revision['base'])[:12]}, merge result "
               f"{(revision['merge'] or 'pending')[:12]}. Checklist {record['checklist']}."]
     if decision:
-        lines.append(f"Decision recorded {decision['reviewed']['date']}.")
+        lines.append(f"Decision recorded {decision['reviewed']['date']}."
+                     + (f" Confirmed: {escape_markdown(decision['confirmed'])}" if decision.get("confirmed") else ""))
+        lines += [f"Before that, {old['date'] or 'undated'}: {OUTCOMES[old['outcome']]}. "
+                  f"{escape_markdown(old['recommendation'])}" for old in decision.get("history", [])]
     return "\n".join(lines) + "\n"
 
 
 def index(snapshot, records, news):
-    counts = {queue: sum(record["queue"] == queue for record in records.values()) for queue in QUEUES}
+    queues = arranged(records)
     lines = ["# Open pull requests", "",
              f"Read {local_time(snapshot['read'])} New York time against {snapshot['base'][:12]}. "
              f"{len(records)} of {len(snapshot['pulls'])} open pull requests are in this report.", "",
-             "| Queue | Count |", "|---|---|", *(f"| {QUEUES[queue]} | {count} |" for queue, count in counts.items()), ""]
-    if news["added"] or news["closed"]:
-        lines += [f"Since the last run: opened {', '.join('#' + number for number in news['added']) or 'none'}; "
-                  f"closed {', '.join('#' + number for number in news['closed']) or 'none'}.", ""]
+             "| Queue | Count |", "|---|---|", *(f"| {title} | {len(found)} |" for title, found in queues.items()), ""]
+
+    def names(record):
+        return ", ".join(link(item["name"], item["url"]) for item in projects(record)) or "repository"
+
+    def place(record):
+        return f"{link(f'#{record['number']}', record['url'])} ([details](pr/{record['number']}.md))"
+    changed = [record for record in records.values() if news_of(record)]
+    if news["added"] or news["closed"] or changed:
+        lines += ["## Since the last run", "",
+                  f"- Opened: {', '.join('#' + number for number in news['added']) or 'none'}. "
+                  f"Closed: {', '.join('#' + number for number in news['closed']) or 'none'}.",
+                  *(f"- {link(f'#{record['number']}', record['url'])}: {', '.join(news_of(record))}." for record in changed), ""]
     if waiting := deadlines(records):
         lines += ["## Workflow approvals ending first", "",
                   "Approving a run starts the checks. It does not accept the entry.", "",
-                  "| PR | Ends, New York time | Queue |", "|---|---|---|"]
+                  "| PR | Ends, New York time | Decision |", "|---|---|---|"]
         lines += [f"| {link(f'#{record['number']}', record['url'])} | {local_time(record['hosted']['deadline'])} | "
-                  f"{QUEUES[record['queue']]}{' · hold' if note(record).get('hold') else ''} |" for record in waiting[:8]] + [""]
-    if flagged := [record for record in records.values() if record.get("reconsider")]:
-        lines += ["## Decisions to reconsider", "",
-                  *(f"- {link(f'#{record['number']}', record['url'])}: {escape_markdown('; '.join(record['reconsider']))}"
-                    for record in flagged), ""]
-    for queue, title, groups in arranged(records):
-        lines += [f"## {title} · {counts[queue]}", ""]
-        for name, members in groups.items():
-            lines += [f"### {escape_markdown(name)}", "",
-                      "| PR | Project | What it is | Strongest case for | Concerns | Closest alternatives | Next action | "
-                      "Checks | Approval ends | Local | Merge | Review |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
-            for record in members:
-                state = facts(record)
-                near = "<br>".join(f"{link(name, url)}: {escape_markdown(difference)}"
-                                 for name, url, _, difference in neighbours(record)[:3])
-                lines.append("| " + " | ".join([
-                    f"{link(f'#{record['number']}', record['url'])}, [diff]({record['url']}/files), "
-                    f"[details](pr/{record['number']}.md)",
-                    ", ".join(link(item["name"], item["url"]) for item in projects(record)) or "repository",
-                    escape_markdown(described(record)), escape_markdown(note(record).get("for", "not assessed")),
-                    escape_markdown(" ".join(concerns(record))) or "none recorded", near or "no match found",
-                    escape_markdown(record["next"]["action"]), f"[{state['hosted']}]({record['url']}/checks)",
-                    local_time(record["hosted"]["deadline"]) if record["hosted"]["deadline"] else "",
-                    state["local"], state["merge"], state["human"]]) + " |")
-            lines.append("")
+                  f"{outcome(record)} |" for record in waiting[:8]] + [""]
+    for title, found in queues.items():
+        lines += [f"## {title} · {len(found)}", ""]
+        if title in WAITING:
+            lines += ["| PR | Project | Decision | Waiting for | Also |", "|---|---|---|---|---|"]
+            lines += ["| " + " | ".join([place(record), names(record), outcome(record),
+                                         escape_markdown(note(record).get("hold") or record["next"]["action"]),
+                                         escape_markdown(readiness(record).partition("; ")[2]) or "nothing"]) + " |"
+                      for record in found] + [""]
+            continue
+        lines += ["| PR | Project | Recommendation | For | Against | Closest alternatives | State | Next |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for record in found:
+            near = "<br>".join(f"{link(name, url)}: {escape_markdown(difference)}"
+                               for name, url, _, difference in neighbours(record)[:2])
+            lines.append("| " + " | ".join([
+                place(record), names(record), f"{outcome(record)}. {escape_markdown(recommendation(record))}",
+                escape_markdown(note(record).get("for") or "not assessed"),
+                escape_markdown(note(record).get("against") or " ".join(concerns(record))) or "not assessed",
+                near or "no match found", escape_markdown(readiness(record)),
+                f"{escape_markdown(record['next']['by'])}: {escape_markdown(record['next']['action'])}"]) + " |")
+        lines.append("")
     return "\n".join(lines) + "\n"
 
 
@@ -231,16 +285,17 @@ input,select{font:inherit;padding:.35rem .5rem;border:1px solid #9aa3ab;border-r
 h2{margin:2rem 0 .25rem}h3{margin:1.25rem 0 .25rem;font-size:1rem}
 details{border-bottom:1px solid #e4e7ea;padding:.6rem 0}summary{cursor:pointer}summary b{font-weight:600}
 summary .meta{display:block;color:#59636e;font-size:.87rem;margin-left:1.1rem}
+summary .meta b{color:#1c2024}
 dl{display:grid;grid-template-columns:11rem 1fr;gap:.4rem 1rem;margin:.75rem 0 .5rem 1.1rem}dt{color:#59636e}dd{margin:0}
 ul{margin:0;padding-left:1.1rem}.verified{color:#12683a}.concern{color:#a03a00}.unknown{color:#59636e}
 blockquote{margin:0;padding-left:.75rem;border-left:3px solid #d9dde1;white-space:pre-line}
 @media(max-width:700px){dl{grid-template-columns:1fr}}
 @media(prefers-color-scheme:dark){body,header,input,select{background:#14171a;color:#e6e9ec}header,details{border-color:#30363d}
-.verified{color:#6cc592}.concern{color:#f0a070}a{color:#8ab8ff}dt,.unknown,summary .meta{color:#a3adb7}}"""
+.verified{color:#6cc592}.concern{color:#f0a070}a{color:#8ab8ff}dt,.unknown,summary .meta{color:#a3adb7}summary .meta b{color:#e6e9ec}}"""
 
 SCRIPT = """const rows=[...document.querySelectorAll('details')],f=document.forms[0];
 function show(){const t=f.text.value.toLowerCase();let n=0;
-for(const r of rows){const ok=['queue','kind','hosted','merge'].every(k=>!f[k].value||r.dataset[k]===f[k].value)
+for(const r of rows){const ok=['queue','decision','kind','merge'].every(k=>!f[k].value||r.dataset[k]===f[k].value)
 &&(!t||r.textContent.toLowerCase().includes(t));r.hidden=!ok;n+=ok}
 for(const s of document.querySelectorAll('section'))s.hidden=!s.querySelector('details:not([hidden])');
 document.getElementById('count').textContent=n+' shown'}
@@ -260,13 +315,20 @@ def page(snapshot, records):
         choices = "".join(f'<option value="{text(value)}">{text(label)}</option>' for value, label in values)
         return f'<label>{text(name.capitalize())} <select name="{name}"><option value="">any</option>{choices}</select></label> '
 
-    def row(record):
+    def row(record, brief):
         decision, state = note(record), facts(record)
-        fields = [("Next action", text(record["next"]["action"])), ("What it is", text(described(record)))]
-        fields += [(label, text(decision[key])) for label, key in (
-            ("Strongest case for", "for"), ("Strongest case against", "against"), ("Question", "question"),
-            ("Suggested entry", "suggested"), ("Reconsider when", "reopen"), ("Missing", "missing"),
-            ("Who can resolve it", "who"), ("Hold", "hold")) if decision.get(key)]
+        fields = [("Next", text(f"{record['next']['by']}: {record['next']['action']}"))]
+        if record["reconsider"]:
+            fields.append(("Changed since the decision", "<ul>" + "".join(
+                f"<li>{text(reason)}</li>" for reason in record["reconsider"]) + "</ul>"))
+        fields += [(label, text(decision[key])) for label, key in FIELDS if decision.get(key)]
+        if doubts := uncertain(record):
+            fields.append(("Still uncertain", text(" ".join(doubts))))
+        fields += [(f"Entry: {name}", text(f"{OUTCOMES[entry['outcome']]}. {entry.get('recommendation', '')}"))
+                   for name, entry in decision.get("entries", {}).items() if entry.get("outcome")]
+        fields.append(("What it is", text(described(record))))
+        if decision.get("suggested"):
+            fields.append(("Suggested entry", text(decision["suggested"])))
         if listed := concerns(record):
             fields.append(("Concerns", "<ul>" + "".join(f"<li>{text(item)}</li>" for item in listed) + "</ul>"))
         if near := neighbours(record):
@@ -275,7 +337,9 @@ def page(snapshot, records):
         for item in record["items"]:
             fields.append((f"Checks: {item['name']}", "<ul>" + "".join(
                 f'<li><span class="{re.sub("[^a-z]", "", result["status"])}">{text(name)}: {text(result["status"])}</span>. '
-                f'{text(result["reason"])} ' + " ".join(anchor("evidence", entry["url"]) for entry in result["evidence"]) + "</li>"
+                f'{text(result["reason"])} {text(f"({result['basis']})" if result["basis"] else "")} '
+                + (f'<i>Answered before this changed: {text(result["earlier"]["reason"])}</i> ' if result.get("earlier") else "")
+                + " ".join(anchor("evidence", entry["url"]) for entry in result["evidence"]) + "</li>"
                 for name, result in item["checks"].items()) + "</ul>"))
         if decision.get("evidence"):
             fields.append(("Evidence", "<ul>" + "".join(
@@ -284,23 +348,31 @@ def page(snapshot, records):
             fields.append(("Draft reply", f"<blockquote>{text(decision['draft'])}</blockquote>"))
         names = ", ".join(item["name"] for item in record["items"]) or record["title"]
         ends = f" · approval ends {local_time(record['hosted']['deadline'])}" if record["hosted"]["deadline"] else ""
-        unknown = sum(result["status"] == UNKNOWN for item in record["items"] for result in item["checks"].values())
+        shown = [("Next", f"{record['next']['by']}: {record['next']['action']}")]
+        if not brief:
+            closest = "; ".join(f"{name}: {difference}" for name, _, _, difference in neighbours(record)[:1])
+            shown = [("For", decision.get("for") or "not assessed"),
+                     ("Against", decision.get("against") or " ".join(concerns(record)) or "not assessed"),
+                     ("Closest", closest or "no match found"), *shown]
+        if changed := news_of(record):
+            shown.append(("Since the last run", ", ".join(changed)))
         return (
-            f'<details data-queue="{record["queue"]}" data-kind="{text(group(record))}" '
-            f'data-hosted="{text(record["hosted"]["state"])}" data-merge="{state["merge"]}">'
-            f'<summary><b>#{record["number"]} {text(names)}</b> {text(record["next"]["action"])}'
-            f'<span class="meta">{text(state["hosted"])}{ends} · local links {text(state["local"])} · merge {state["merge"]} · '
-            f'review {text(state["human"])} · {unknown} unknown checks</span></summary><dl>'
+            f'<details data-queue="{text(queue_of[record["number"]])}" data-decision="{text(record["outcome"] or "none")}" '
+            f'data-kind="{text(group(record))}" data-merge="{state["merge"]}">'
+            f'<summary><b>#{record["number"]} {text(names)}</b> {text(outcome(record))}. {text(recommendation(record))}'
+            + "".join(f'<span class="meta"><b>{label}:</b> {text(value)}</span>' for label, value in shown)
+            + f'<span class="meta">{text(readiness(record))}{ends} · checks {text(state["hosted"])} · '
+            f'local links {text(state["local"])} · merge {state["merge"]} · review {text(state["human"])}</span></summary><dl>'
             f'<dt>Links</dt><dd>{anchor("pull request", record["url"])} · {anchor("diff", record["url"] + "/files")} · '
             f'{anchor("checks", record["url"] + "/checks")}'
             + "".join(f' · {anchor(item["name"], item["url"])}' for item in projects(record)) + "</dd>"
             + "".join(f"<dt>{text(label)}</dt><dd>{value}</dd>" for label, value in fields) + "</dl></details>")
 
+    queues = arranged(records)
+    queue_of = {record["number"]: title for title, found in queues.items() for record in found}
     sections = "".join(
-        f'<section><h2>{text(title)}</h2>' + "".join(
-            f"<section><h3>{text(name)}</h3>{''.join(map(row, members))}</section>" for name, members in groups.items())
-        + "</section>" for _, title, groups in arranged(records) if groups)
-    states = sorted({record["hosted"]["state"] for record in records.values()})
+        f"<section><h2>{text(title)} · {len(found)}</h2>" + "".join(row(record, title in WAITING) for record in found)
+        + "</section>" for title, found in queues.items())
     allowed = base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode()
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -310,8 +382,8 @@ def page(snapshot, records):
         f"<style>{STYLE}</style></head><body><h1>Open pull requests</h1>"
         f'<p>Read {text(local_time(snapshot["read"]))} New York time against {text(snapshot["base"][:12])}.</p>'
         '<header><form><label>Find <input name="text" type="search"></label> '
-        + options("queue", QUEUES.items()) + options("kind", [(name, name) for name in sorted({group(r) for r in records.values()})])
-        + options("hosted", [(state, HOSTED.get(state, state)) for state in states])
+        + options("queue", [(title, title) for title in queues]) + options("decision", [("none", UNDECIDED), *OUTCOMES.items()])
+        + options("kind", [(name, name) for name in sorted({group(r) for r in records.values()})])
         + options("merge", [(name, name) for name in ("clean", "conflict", "unknown")])
         + f'<output id="count"></output></form></header>{sections}<script>{SCRIPT}</script></body></html>\n')
 

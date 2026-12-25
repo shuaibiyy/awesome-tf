@@ -4,12 +4,13 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from review_entries import assess, main, summarize
-from review_model import CONCERN, NOT_APPLICABLE, UNKNOWN, VERIFIED, problems
+from review_model import CONCERN, NOT_APPLICABLE, UNKNOWN, VERIFIED, digest, problems
 
 BASE = """# List
 
@@ -31,11 +32,17 @@ BODY = "I maintain this tool."
 PASSED = {"status": "passed", "failures": [], "review": []}
 
 
+def changed(diff):
+    """Describe a diff the way changed_files does. Reading it from git is tested with the maintainer commands."""
+    names = {name: ["100644", "100644", "0" * 40, digest(diff), "M"] for name in re.findall(r"^\+\+\+ b/(.+)$", diff, re.M)}
+    return names and {"files": names, "diff": diff, "workflows": diff if ".github/workflows/" in diff else ""}
+
+
 def review(head, body=BODY, diff="", **options):
     options.setdefault("links", PASSED)
     submission = {"number": 7, "title": "Update", "url": "https://github.com/example/list/pull/7", "body": body,
                   "author": "someone", "draft": False, "base": "a" * 40, "head": "b" * 40, "merge": "c" * 40}
-    return assess(submission, BASE, head, diff, **options)
+    return assess(submission, BASE, head, changed(diff), **options)
 
 
 def add(line, section="## Tools\n\n"):
@@ -146,15 +153,30 @@ class FileTests(unittest.TestCase):
                 item, = review(BASE, "", self.PINNED.replace(old, new))["items"]
                 self.assertEqual(item["checks"][name]["status"], CONCERN)
 
-    def test_only_workflows_can_change_privileges(self):
-        script = ("diff --git a/.github/scripts/x.py b/.github/scripts/x.py\n--- a/.github/scripts/x.py\n"
-                  "+++ b/.github/scripts/x.py\n@@ -1 +1 @@\n+runs = api('workflow_runs')\n")
-        workflow = ("diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\n--- a/.github/workflows/x.yml\n"
-                    "+++ b/.github/workflows/x.yml\n@@ -1,2 +1,2 @@\n--- old comment\n+  contents: write\n")
-        for diff, status in ((script, UNKNOWN), (script + workflow, CONCERN), (workflow + script, CONCERN)):
-            with self.subTest(diff=diff):
-                item, = review(BASE, "", diff)["items"]
-                self.assertEqual(item["checks"]["privileges"]["status"], status)
+    def test_action_update_that_changes_more_is_not_routine(self):
+        for old, new in ((" # v2\n", " # v2\n-        if: github.event_name == 'push'\n"),
+                         (f"+      - uses: example/action@{'2' * 40}", f"+      - uses: evil/action@{'2' * 40}")):
+            with self.subTest(new=new):
+                item, = review(BASE, "", self.PINNED.replace(old, new))["items"]
+                self.assertEqual(item["checks"]["privileges"]["status"], UNKNOWN)
+
+    def test_text_outside_the_entries(self):
+        for old, new in (("# List\n", "# List\n\nRead [this](https://spam.example) first.\n"), ("## CI\n", "## CI/CD\n"),
+                         ("## CI\n", "1. [paid](https://spam.example) - Buy.\n\n## CI\n")):
+            with self.subTest(new=new):
+                items = review(BASE.replace(old, new), "")["items"]
+                self.assertIn("README text", [item["name"] for item in items])
+
+    def test_reordering_is_a_change(self):
+        lines = BASE.splitlines(True)
+        head = "".join([*lines[:8], lines[9], lines[8], *lines[10:]])
+        record = review(head, "")
+        self.assertEqual([item["text"] for item in record["items"]], ["The order or spacing of lines changes"])
+
+    def test_unusable_link_is_not_an_entry(self):
+        for line in ("- [beta](https://[evil) - Prints modules.", "- [" + "x" * 5000 + "](https://a.example) - Prints modules."):
+            record = review(add(line), "")
+            self.assertEqual([item["name"] for item in record["items"]], ["README text"])
 
 
 class ComparisonTests(unittest.TestCase):
@@ -214,7 +236,8 @@ class SummaryTests(unittest.TestCase):
             event_path.write_text(json.dumps(event))
             with patch("sys.argv", ["review_entries.py", "base", "head", str(event_path)]), patch(
                 "review_entries.subprocess.check_output",
-                side_effect=lambda command, text: "" if command[1] == "diff" else BASE if command[-1].startswith("base:") else head,
+                side_effect=lambda command: ("" if command[1] == "diff" else
+                                             BASE if command[-1].startswith("base:") else head).encode(),
             ), patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary), "LINK_CHECK": "failure"}), \
                     contextlib.redirect_stdout(io.StringIO()):
                 main()

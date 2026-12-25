@@ -11,8 +11,8 @@ from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from review_model import (
-    CHECKLIST, CLAIM, CONCERN, INSPECTED, NOT_APPLICABLE, SCHEMA, TESTED, UNKNOWN, VERIFIED, Corpus,
-    check, code_span, kind_of)
+    CHECKLIST, CLAIM, CONCERN, FILE_CHECKS, INSPECTED, NOT_APPLICABLE, SCHEMA, TESTED, UNKNOWN, VERIFIED, Corpus,
+    check, code_span, digest, kind_of)
 
 MARKER = ":heavy_dollar_sign:"
 ENTRY = re.compile(
@@ -57,6 +57,7 @@ COMPARATIVE = re.compile(
 ACTION = re.compile(r"\]\([^)]*\)\s*[-–—]\s*(?:an? )?GitHub Action\b", re.I)
 USES = re.compile(r"^\+\s*(?:-\s*)?uses:\s*(\S+)", re.M)
 PRIVILEGED = re.compile(r"^\+.*(?:pull_request_target|workflow_run|secrets\.|:\s*write\b|write-all)", re.M)
+LONGEST = 4000  # characters in an entry; the patterns below are not meant for more
 MARKER_OR_LINK = re.compile(r":\w+:|[\[\]()]")
 SAFEGUARD = re.compile(r"^(?:\.github/|lychee\.toml$|\.typos\.toml$)")
 
@@ -74,6 +75,13 @@ ADVICE = {
     "site-name": "Name the page the link opens, not the whole site.",
     "thin": "Ask what the reader can do with it.",
     "tracking-url": "Ask for the canonical URL.",
+}
+
+# The check each prompt belongs to, so that a new prompt reopens the right answer.
+RULES = {
+    "purpose": {"thin"}, "value": {"duplicate"}, "accuracy": {"changed-description", "promotional", "comparative"},
+    "maintenance": {"changed-link"}, "disclosure": {"affiliation", "monetization"},
+    "placement": {"tracking-url", "same-name", "section", "site-name"}, "usability": set(),
 }
 
 
@@ -97,12 +105,22 @@ class Finding(NamedTuple):
     message: str
 
 
+def readable(url):
+    try:
+        return bool(urlsplit(url).netloc)
+    except ValueError:  # such as https://[oops
+        return False
+
+
 def parse(markdown):
+    """Return the entries. Lines that are too long or have an unusable link are left to review_text."""
     entries, section = [], ""
     for number, text in enumerate(markdown.splitlines(), 1):
+        if len(text) > LONGEST:
+            continue
         if heading := re.match(r"#{2,6}\s+(.+)", text):
             section = COMMENT.sub("", heading[1]).replace(MARKER, "").strip()
-        elif match := ENTRY.match(text):
+        elif (match := ENTRY.match(text)) and readable(match["url"]):
             entries.append(Entry(number, match["name"], match["url"], text.strip(), section))
     return entries
 
@@ -327,30 +345,73 @@ def entry_checks(change, rules, terms, links, inspected, conflict):
     return checks
 
 
-def file_item(diff):
-    """Describe changes outside the README, or return None when there are none."""
-    files = sorted({name for name in re.findall(r"^(?:---|\+\+\+) [ab]/(.+)$", diff, re.M)})
+def basis(rules, links, inspected):
+    """Collect the facts behind each check, for comparison with the ones a decision was made on."""
+    found = {name: {"prompts": sorted(rules & related), **inspected.get(name, {}).get("facts", {})}
+             for name, related in RULES.items()}
+    if links and links["status"] in ("passed", "review", "failed"):
+        found["placement"]["broken link"] = links["status"] == "failed"
+    return found
+
+
+def text_item(before, after):
+    """Describe README changes outside the entries, or return None when there are none."""
+    def prose(markdown):
+        known = {entry.line for entry in parse(markdown)}
+        return Counter(line.strip() for number, line in enumerate(markdown.splitlines(), 1)
+                       if line.strip() and number not in known)
+    old, new = prose(before), prose(after)
+    removed, added = sorted((old - new).elements()), sorted((new - old).elements())
+    reordered = not removed and not added and before != after and not compare(parse(before), parse(after))
+    if not removed and not added and not reordered:
+        return None
+    item = dict.fromkeys(FILE_CHECKS, check(NOT_APPLICABLE, "Only README text changes."))
+    item["scope"] = check(UNKNOWN, "Text or links outside the entries change. Read the diff.")
+    return {"change": "files", "name": "README text", "url": "", "line": 0, "section": "", "kind": "maintenance",
+            "text": "The order or spacing of lines changes" if reordered else
+                    f"{len(added)} lines added and {len(removed)} removed outside the entries", "closest": None,
+            "digest": digest(removed, added), "basis": {name: {} for name in FILE_CHECKS}, "checks": item}
+
+
+def changed_files(git, before, after):
+    """Read every change outside the README with git(*arguments), including modes, renames and binary files."""
+    raw = git("diff", "--raw", "--no-renames", "--no-abbrev", "-z", before, after).split("\0")
+    files = {name: facts.lstrip(":").split() for facts, name in zip(raw[::2], raw[1::2]) if name != "README.md"}
     if not files:
         return None
+    diff = ("diff", "--no-renames", "--binary", before, after, "--")
+    return {"files": files, "diff": git(*diff, ".", ":!README.md"),
+            "workflows": git(*diff, ".github/workflows", ".github/actions")}
+
+
+def file_item(changes):
+    """Describe changes outside the README, or return None when there are none."""
+    if not changes:
+        return None
+    files, diff, workflows = sorted(changes["files"]), changes["diff"], changes["workflows"]
     uses = USES.findall(diff)
+    replaced = re.findall(r"^-\s*(?:-\s*)?uses:\s*(\S+)", diff, re.M)
+    same_actions = [action.partition("@")[0] for action in uses] == [action.partition("@")[0] for action in replaced]
     loose = [action for action in uses if not action.startswith("./") and not re.search(r"@[0-9a-f]{40}$", action)]
     guarded = [name for name in files if SAFEGUARD.match(name)]
-    # Scripts and tests may name these settings; only workflows and actions can apply them.
-    # Split on a line that file content cannot start with, so a submission cannot hide a part.
-    workflows = "".join(part for part in re.split(r"^(?=diff --git )", diff, flags=re.M)
-                        if re.search(r"^(?:---|\+\+\+) [ab]/\.github/(?:workflows|actions)/", part, re.M))
+    # Line numbers move when master does, so the changed lines identify a change. Where a line sits
+    # matters in a workflow, so those files count as a whole.
+    routine = uses and same_actions and len(re.findall(r"^[+-](?!\+\+ |-- )", diff, re.M)) == 2 * len(uses)
+    whole = [] if routine else [facts[3] for name, facts in sorted(changes["files"].items()) if name.startswith(".github/")]
+    modes = [[name, facts[0], facts[1], facts[4]] for name, facts in sorted(changes["files"].items())]
+    lines = re.findall(r"^(?![ @]|diff |index ).+", diff, re.M)
     if not guarded:
         privileges = check(NOT_APPLICABLE, "No workflow, script or checker configuration changes.")
     elif PRIVILEGED.search(workflows):
         privileges = check(CONCERN, "An added line mentions a privileged trigger, a secret or write access.", INSPECTED)
-    elif len(uses) and all(name.startswith(".github/workflows/") for name in guarded) \
-            and len(re.findall(r"^\+(?!\+\+ )", diff, re.M)) == len(uses):
+    elif routine and all(name.startswith(".github/workflows/") for name in guarded):
         privileges = check(VERIFIED, "Only action versions change.", INSPECTED)
     else:
         privileges = check(UNKNOWN, "This changes the repository's own checks. Read the diff.")
     return {
         "change": "files", "name": f"{len(files)} other file{'s' * (len(files) > 1)}", "url": "", "line": 0,
         "section": "", "text": ", ".join(files), "kind": "maintenance", "closest": None,
+        "digest": digest(modes, whole, lines), "basis": {name: {} for name in FILE_CHECKS},
         "checks": {
             "scope": check(UNKNOWN, "Compare the diff with the description."),
             "pinning": check(NOT_APPLICABLE, "No action references change.") if not uses else
@@ -384,17 +445,17 @@ def next_step(record, links):
     return {"by": "reviewer", "action": "Open the project and record its purpose and value. Nothing here did that."}
 
 
-def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False, rivals=None,
+def assess(submission, base_markdown, head_markdown, changes=None, *, conflict=False, rivals=None,
            links=None, inspect=None):
     """Build the review record for one pull request.
 
     rivals lists entries from other open pull requests, or is None when they were not compared.
-    links is None when no link check ran. inspect returns checks backed by looking at the project.
+    changes comes from changed_files. links is None when no link check ran. inspect returns checks backed by looking at the project.
     """
     base, head = parse(base_markdown), parse(head_markdown)
-    changes = compare(base, head)
+    compared = compare(base, head)
     added, findings = review_entries(base_markdown, head_markdown)
-    findings += review_wording(changes, {entry.section for entry in head})
+    findings += review_wording(compared, {entry.section for entry in head})
     body = submission.get("body") or ""
     if not submission.get("bot"):
         findings += review_submission(added, body, submission["author"])
@@ -406,11 +467,12 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
                          where=f"line {entry.line}") for entry in base)
     pulls = None if rivals is None else Corpus(rivals)
     items = []
-    for change in changes:
+    for change in compared:
         entry, old = change.entry, change.old
         rules = {finding.rule for finding in findings if finding.line == entry.line and change.kind != "removed"}
         rules |= shared if change.kind == "added" else set()
         own = {identity(entry.url)} | ({identity(old.url)} if old else set())
+        inspected = inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {}
         items.append({
             "change": change.kind, "name": entry.name, "url": entry.url, "line": entry.line,
             "section": entry.section, "text": entry.text,
@@ -420,12 +482,11 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
                 "master": master.closest(entry, lambda item: identity(item["url"]) in own),
                 "pulls": pulls and pulls.closest(entry, lambda item: False),
             },
-            "checks": entry_checks(change, rules, terms, links,
-                                   inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {},
-                                   conflict),
+            "digest": digest(change.kind, entry.name, entry.url, entry.text, entry.section),
+            "basis": basis(rules, links, inspected),
+            "checks": entry_checks(change, rules, terms, links, inspected, conflict),
         })
-    if files := file_item(diff):
-        items.append(files)
+    items += [item for item in (text_item(base_markdown, head_markdown), file_item(changes)) if item]
     record = {
         "schema": SCHEMA, "checklist": CHECKLIST,
         **{key: submission.get(key) for key in ("number", "title", "url", "author", "draft")},
@@ -491,9 +552,9 @@ def main():
     parser.add_argument("head", help="commit with the change: the PR merge commit")
     parser.add_argument("event", help="GitHub pull_request event JSON")
     args = parser.parse_args()
-    base, head = (subprocess.check_output(["git", "show", f"{ref}:README.md"], text=True)
-                  for ref in (args.base, args.head))
-    diff = subprocess.check_output(["git", "diff", args.base, args.head, "--", ".", ":!README.md"], text=True)
+    def git(*arguments):
+        return subprocess.check_output(["git", *arguments]).decode("utf-8", "replace")
+    base, head = (git("show", f"{ref}:README.md") for ref in (args.base, args.head))
     with open(args.event) as stream:
         pull_request = json.load(stream)["pull_request"]
     user = pull_request["user"]
@@ -503,7 +564,7 @@ def main():
         "url": pull_request.get("html_url"), "draft": pull_request.get("draft"),
         "body": pull_request["body"], "author": user["login"], "bot": user.get("type") == "Bot",
         "base": args.base, "head": pull_request.get("head", {}).get("sha"), "merge": args.head,
-    }, base, head, diff, links=outcome and {"status": outcome, "failures": [], "review": []})
+    }, base, head, changed_files(git, args.base, args.head), links=outcome and {"status": outcome, "failures": [], "review": []})
     for finding in record["findings"]:
         annotate(finding)
     summary = summarize(record)
