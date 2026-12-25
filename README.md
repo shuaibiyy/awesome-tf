@@ -328,6 +328,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-phase](https://github.com/phasehq/terraform-provider-phase) - Provider for [Phase](https://phase.dev/), an open-source secrets manager.
 - [terraform-provider-planetscale](https://github.com/planetscale/terraform-provider-planetscale) -  Terraform provider for [PlanetScale](https://planetscale.com) (Vitess & Postgres).
 - [terraform-provider-pingdom](https://github.com/russellcardullo/terraform-provider-pingdom) - Provider to manage Pingdom resources. :skull:
+- [terraform-provider-probectl](https://github.com/ctlplne/probectl/tree/main/cmd/terraform-provider-probectl) - Manage synthetic tests and SNMP trap alert routes in [probectl](https://github.com/ctlplne/probectl/blob/main/deploy/terraform/README.md#native-probectl-provider).
 - [terraform-provider-qovery](https://github.com/Qovery/terraform-provider-qovery) - Provider for [Qovery](https://www.qovery.com/): manage Kubernetes clusters, environments, applications, databases, Helm charts and Terraform services on AWS, GCP, Azure and Scaleway. Also published in the [OpenTofu registry](https://search.opentofu.org/provider/qovery/qovery).
 - [terraform-provider-rancher2](https://github.com/rancher/terraform-provider-rancher2) - Provider for Rancher v2.
 - [terraform-provider-runcrate](https://github.com/runcrateai/terraform-provider-runcrate) - Provider for [Runcrate](https://www.runcrate.ai/): manage on-demand GPU instances, SSH keys, firewall rules, storage volumes, and managed HTTPS links on Terraform and OpenTofu.
@@ -340,6 +341,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-statusdrift](https://github.com/apptlysoft/terraform-provider-statusdrift) - Provider for [StatusDrift](https://statusdrift.com) uptime monitoring: monitors, incidents, status pages and on-call schedules.
 - [terraform-provider-stripe](https://github.com/franckverrot/terraform-provider-stripe) - Provider for Stripe.
 - [terraform-provider-systeam](https://github.com/systeampl/terraform-provider-systeam) - Provider for [SysChecks](https://syschecks.com) uptime monitoring: checks, on-call schedules, escalation policies and status pages as code. Works with Terraform and OpenTofu. :heavy_dollar_sign:
+- [terraform-provider-trstctl](https://github.com/ctlplne/trstctl/tree/main/clients/terraform) - Manage certificate profiles and application secrets in [trstctl](https://github.com/ctlplne/trstctl/blob/main/docs/terraform-provider.md).
 - [terraform-provider-ucloud](https://github.com/ucloud/terraform-provider-ucloud) - Provider to manage UCloud resources.
 - [terraform-provider-underpass](https://github.com/GetUnderpass/terraform-provider-underpass) - Provider for the [Underpass](https://getunderpass.com/) mesh VPN: auth keys, access rules, settings, DNS and machines.
 - [terraform-provider-uptimerobot](https://github.com/louy/terraform-provider-uptimerobot) - Provider to manage uptimerobot resources. :skull:
