@@ -1,0 +1,15 @@
+README.md
+  h_9df9c32c3f321d 320,609
+  h_9df9c32c3f321d 96,464,468,483-484,513,521,538,557,559,632-633
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7ba6f63f9247951ed1dc0e1666b43b730b8edd66",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
