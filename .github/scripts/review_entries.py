@@ -41,11 +41,13 @@ STATED = re.compile(
 STATED_NONE = re.compile(LABEL + r"none\b", re.I)
 
 PAID = re.compile(
-    r"\bpaid\b|\bpricing\b|\bsubscriptions?\b|\bpurchase\b|\bfreemium\b|\bcommercial\b|"
+    r"\bpaid\b|\bpricing (?:page|plans?|tiers?)\b|\bsubscriptions?\b|\bpurchase\b|\bfreemium\b|\bcommercial\b|"
     r"\bfree (?:plan|tier|trial)\b|\benterprise (?:edition|plan|tier)\b|(?<![\w`{])\$\d[\d.,]*", re.I)
 NOT_PAID = re.compile(
     r"\b(?:no|not|non|never|nothing|without|isn['’]t)\b[^.;\n]{0,40}?"
-    r"\b(?:paid|pricing|subscriptions?|commercial|sold|compensated)\b", re.I)
+    r"\b(?:paid|pricing|subscriptions?|purchase|commercial|sold|compensated)\b", re.I)
+# A free project may mention something separate that is paid.
+OPTIONAL = re.compile(r"\boptional (?:\w+ )?(?:paid|pro|premium)\b[^.;\n]*", re.I)
 
 PROMOTIONAL = re.compile(
     r"\b(?:best|leading|powerful|blazing\w*|revolutionary|seamless(?:ly)?|cutting-edge|next-gen\w*|"
@@ -69,6 +71,7 @@ ADVICE = {
     "promotional": "Suggest a neutral, factual description.",
     "same-name": "Confirm the entries are different projects.",
     "section": "Consider the section that matches this kind of project.",
+    "site-name": "Name the page the link opens, not the whole site.",
     "thin": "Ask what the reader can do with it.",
     "tracking-url": "Ask for the canonical URL.",
 }
@@ -119,6 +122,13 @@ def identity(url):
     query = urlencode(sorted((name, value) for name, value in parse_qsl(parts.query)
                              if not TRACKING.fullmatch(name)))
     return host, path, query
+
+
+def named_after_site(entry):
+    """Tell whether an entry has the name of a website but links to one page deep inside it."""
+    host, path, _ = identity(entry.url)
+    name = re.sub(r"[^a-z0-9]", "", entry.name.lower())
+    return path.count("/") >= 2 and host != "github.com" and name in host.replace("-", "").split(".")[:-1]
 
 
 def compare(base, head):
@@ -202,6 +212,9 @@ def review_wording(changes, sections):
                 findings.append(Finding(rule, entry.line, f"\"{entry.name}\" says \"{match[0]}\"."))
         if kind == "added" and len(re.findall(r"\w+", MARKER_OR_LINK.sub(" ", prose))) < 5:
             findings.append(Finding("thin", entry.line, f"\"{entry.name}\" has almost no description."))
+        if kind == "added" and named_after_site(entry):
+            findings.append(Finding("site-name", entry.line,
+                                    f"\"{entry.name}\" is the name of the site, but the link opens one page of it."))
         if kind == "added" and entry.section == "Tools" and "CI" in sections and ACTION.search(entry.text):
             findings.append(Finding("section", entry.line,
                                     f"\"{entry.name}\" is a GitHub Action, and there is a CI section."))
@@ -210,6 +223,31 @@ def review_wording(changes, sections):
             findings.append(Finding("section", entry.line,
                                     f"\"{entry.name}\" is a provider listed under \"{entry.section}\"."))
     return findings
+
+
+def paid_words(added, body):
+    """Return the first sign that the listed project itself costs money, or None."""
+    submission = "\n".join([*(entry.text for entry in added), body]).replace(MARKER, "")
+    return PAID.search(OPTIONAL.sub("", NOT_PAID.sub("", CODE.sub("", submission))))
+
+
+def only_providers(added):
+    return all(kind_of(entry.section, entry.name, entry.url) == "provider" for entry in added)
+
+
+def cost_terms(added, body):
+    """Say what the submission tells a reviewer about cost."""
+    marked = any(MARKER in entry.text for entry in added)
+    paid = paid_words(added, body)
+    if MARKER in body and not marked:
+        return "The author explains why the entry has no paid marker. Confirm that you agree."
+    if paid and not marked and only_providers(added):
+        return "The service behind the provider has paid parts. The marker is for projects that cost money themselves."
+    if marked and not paid:
+        return "The entry is marked as paid, but the submission does not say what costs money."
+    if not marked and not paid and OPTIONAL.search(body):
+        return "Something optional is paid. Confirm that the listed project works without it."
+    return "Cost and access terms were not checked."
 
 
 def review_submission(added, body, author):
@@ -227,20 +265,19 @@ def review_submission(added, body, author):
                                 f"The description says there is no affiliation, but {author} owns the linked repository."))
     # The description covers every entry, so mixed submissions are left to the reviewer.
     marked = {MARKER in entry.text for entry in added}
-    submission = "\n".join([*(entry.text for entry in added), body]).replace(MARKER, "")
-    paid = PAID.search(NOT_PAID.sub("", CODE.sub("", submission)))
-    if paid and marked == {False}:
+    paid = paid_words(added, body)
+    if paid and marked == {False} and MARKER not in body and not only_providers(added):
         findings.append(Finding("monetization", added[0].line,
                                 f"The submission mentions \"{paid[0]}\" but has no {MARKER}. "
                                 "Confirm whether it needs one."))
-    elif not paid and marked == {True}:
-        findings.append(Finding("monetization", added[0].line,
-                                f"The entry has {MARKER} but the submission does not say what is paid."))
     return findings
 
 
-def entry_checks(change, rules, stated, links, inspected, conflict):
-    """Answer what can be answered without judgment, and say what is missing for the rest."""
+def entry_checks(change, rules, terms, links, inspected, conflict):
+    """Answer what can be answered without judgment, and say what is missing for the rest.
+
+    terms describes the cost, or is None when no affiliation was stated.
+    """
     kind = change.kind
     if kind in {"moved", "removed"}:
         checks = dict.fromkeys(("purpose", "value", "usability", "accuracy", "maintenance", "disclosure"),
@@ -261,7 +298,10 @@ def entry_checks(change, rules, stated, links, inspected, conflict):
     }
     checks.update({name: result for name, result in inspected.items() if checks.get(name, {}).get("status") != CONCERN})
     if wording := rules & {"changed-description", "promotional", "comparative"}:
-        checks["accuracy"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(wording)), INSPECTED)
+        found = inspected.get("accuracy", {})
+        known = [found["reason"]] if found.get("status") == CONCERN else []
+        checks["accuracy"] = check(CONCERN, " ".join(known + [ADVICE[rule] for rule in sorted(wording)]), INSPECTED,
+                                   found.get("evidence", []) if known else [])
     else:
         checks.setdefault("accuracy", check(UNKNOWN, "No reviewer has compared the claims with the project."))
     if "changed-link" in rules:
@@ -270,11 +310,11 @@ def entry_checks(change, rules, stated, links, inspected, conflict):
         checks["disclosure"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(asked)), INSPECTED)
     elif kind != "added":
         checks["disclosure"] = check(NOT_APPLICABLE, "No new project is submitted.")
-    elif stated:
-        checks["disclosure"] = check(UNKNOWN, "An affiliation is stated. Cost and access terms were not checked.", CLAIM)
+    elif terms:
+        checks["disclosure"] = check(UNKNOWN, f"An affiliation is stated. {terms}", CLAIM)
     else:
         checks["disclosure"] = check(UNKNOWN, "The affiliation could not be read.")
-    if asked := rules & {"tracking-url", "same-name", "section"}:
+    if asked := rules & {"tracking-url", "same-name", "section", "site-name"}:
         checks["placement"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(asked)), INSPECTED)
     elif links and links["status"] == "failed":
         checks["placement"] = check(CONCERN, "A link check failed for this pull request.", TESTED)
@@ -331,6 +371,10 @@ def next_step(record, links):
     if rules:
         return {"by": "reviewer", "action": "Check these prompts, and ask the author where they hold: "
                                             + ", ".join(rules) + "."}
+    concerns = sorted({name for item in record["items"] for name, result in item["checks"].items()
+                       if result["status"] == CONCERN})
+    if concerns:
+        return {"by": "reviewer", "action": f"Look into the concerns about {', '.join(concerns)}."}
     if all(item["change"] == "files" for item in record["items"]):
         return {"by": "reviewer", "action": "Read the diff and the hosted run."}
     return {"by": "reviewer", "action": "Open the project and record its purpose and value. Nothing here did that."}
@@ -350,11 +394,12 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
     body = submission.get("body") or ""
     if not submission.get("bot"):
         findings += review_submission(added, body, submission["author"])
-    stated = bool(STATED.search(TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))))
+    clean = TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))
+    terms = cost_terms(added, clean) if STATED.search(clean) else None
     # Submission-wide findings are attached to the first new entry but apply to all of them.
     shared = {finding.rule for finding in findings if finding.rule in {"affiliation", "monetization"}}
-    master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, where=f"line {entry.line}")
-                    for entry in base)
+    master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, section=entry.section,
+                         where=f"line {entry.line}") for entry in base)
     pulls = None if rivals is None else Corpus(rivals)
     items = []
     for change in changes:
@@ -368,10 +413,10 @@ def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False,
             "was": {"text": old.text, "section": old.section, "line": old.line} if old else None,
             "kind": kind_of(entry.section, entry.name, entry.url),
             "closest": None if change.kind in {"moved", "removed"} else {
-                "master": master.closest(entry.text, lambda item: identity(item["url"]) in own),
-                "pulls": pulls and pulls.closest(entry.text, lambda item: False),
+                "master": master.closest(entry, lambda item: identity(item["url"]) in own),
+                "pulls": pulls and pulls.closest(entry, lambda item: False),
             },
-            "checks": entry_checks(change, rules, stated, links,
+            "checks": entry_checks(change, rules, terms, links,
                                    inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {},
                                    conflict),
         })

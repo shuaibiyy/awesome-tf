@@ -34,7 +34,8 @@ REPOSITORY = {"state": "ok", "name": "example/beta", "archived": False, "license
               "commit": "d" * 40, "stars": 1, "releases": [], "readme": "# Beta\n\n## Install\n\n```\nterraform plan\n```\n",
               "readme_path": "README.md", "files": 3, "tests": 1, "terraform_files": 0, "examples": 0, "workflows": 0,
               "resources": []}
-PAGE = {"state": "ok", "final": "https://site.example/tool", "title": "Tool", "mentions": 2, "text": "Terraform"}
+PAGE = {"state": "ok", "final": "https://site.example/tool", "title": "Tool", "mentions": 2, "length": 900,
+        "dated": None, "repositories": [], "documentation": None}
 DECISION = {"queue": "candidate", "action": "Merge.", "for": "Fills a gap.",
             "checks": {"purpose": {"status": "verified", "reason": "Lists changed modules."}}}
 
@@ -72,7 +73,9 @@ class Backlog(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def git(self, *arguments, where=None):
-        command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *arguments]
+        # Background maintenance would still be writing while the directory is deleted.
+        command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                   "-c", "gc.auto=0", "-c", "maintenance.auto=false", *arguments]
         return subprocess.run(command, cwd=where or self.origin, check=True, capture_output=True, text=True).stdout.strip()
 
     def commit(self, files):
@@ -224,12 +227,12 @@ class ReviewTests(Backlog):
 
 
 class EvidenceTests(Backlog):
-    def inspect(self, url, facts=None, error=None):
+    def inspect(self, url, facts=None, error=None, text="Prints modules.", section="Tools", listed=()):
         store = review_prs.Store(self.data)
         name = "repository_facts" if review_prs.github_slug(url) else "page_facts"
-        entry, = parse(f"## Tools\n- [beta]({url}) - Prints modules.")
+        entry, = parse(f"## {section}\n- [beta]({url}) - {text}")
         with patch.object(review_prs, name, side_effect=error, return_value=facts):
-            return review_prs.Inspector(store)(entry)
+            return review_prs.Inspector(store, listed)(entry)
 
     def test_repository_states(self):
         for change, status, text in (({}, VERIFIED, "Not archived"), ({"archived": True}, CONCERN, "archived"),
@@ -251,9 +254,71 @@ class EvidenceTests(Backlog):
         self.assertIn("redirects to other.example", self.inspect(
             "https://site.example/x", {**PAGE, "final": "https://other.example/"})["maintenance"]["reason"])
 
-    def test_parent_readme_does_not_vouch_for_a_directory(self):
-        result = self.inspect("https://github.com/example/beta/tree/main/terraform", REPOSITORY)
-        self.assertEqual(result["usability"]["status"], UNKNOWN)
+    def test_directory_is_judged_by_its_own_document(self):
+        for number, (found, status) in enumerate(((None, UNKNOWN), ({"state": "ok", "url": "https://github.com/x", "readme":
+                                                   "## Install\n```\nterraform init\n```"}, VERIFIED))):
+            with self.subTest(status=status), patch.object(
+                    review_prs, "path_facts", return_value=found or {"state": "missing"}):
+                result = self.inspect(f"https://github.com/example/beta/tree/main/terraform{number}", REPOSITORY)
+                self.assertEqual(result["usability"]["status"], status)
+        with patch.object(review_prs, "path_facts", side_effect=AssertionError("must not be read")):
+            self.inspect("https://github.com/example/beta/tree/main/../../secrets", REPOSITORY)
+
+    def test_claims_the_project_contradicts(self):
+        long = "Manages things.\n" * 200
+        provider = {"resources": ["server", "size"], "readme": "terraform terraform"}
+        checklist = {"readme": "Terraform. It checks 23 of the 36 lines in Terraform files."}
+        listed = parse("## Tools\n- [driftless](https://github.com/example/driftless) - Finds drift.")
+        for number, (facts, text, section, name, words) in enumerate((
+                (provider, "Servers, SSH keys and firewalls.", "Community providers", "accuracy", "firewalls, SSH keys"),
+                (checklist, "Reports which of 36 checks a repository meets.", "Tools", "accuracy", "23 of 36"),
+                ({}, "Successor to the archived driftless.", "Tools", "accuracy", "is not archived"),
+                ({"readme": long + "terraform"}, "Runs Terraform stacks.", "Tools", "purpose", "only once"),
+                ({"readme": long}, "Runs Terraform stacks.", "Tools", "purpose", "never mentions"))):
+            with self.subTest(text=text, words=words):
+                result = self.inspect(f"https://github.com/example/claim{number}", {
+                    **REPOSITORY, "name": f"example/claim{number}", **facts}, text=text, section=section, listed=listed)[name]
+                self.assertEqual(result["status"], CONCERN)
+                self.assertIn(words, result["reason"])
+
+    def test_claims_that_hold_are_not_questioned(self):
+        for number, (facts, text, section) in enumerate((
+                ({"resources": ["firewall", "ssh_key"]}, "Servers, SSH keys and firewalls.", "Community providers"),
+                ({"resources": ["address"]}, "Provider for [Example firewalls](https://x.example).", "Community providers"),
+                ({"readme": "terraform terraform. It checks 23 of the 36 lines."}, "Answers 23 of 36 checks.", "Tools"))):
+            with self.subTest(text=text):
+                result = self.inspect(f"https://github.com/example/true{number}", {
+                    **REPOSITORY, "name": f"example/true{number}", **facts}, text=text, section=section)
+                self.assertNotEqual(result.get("accuracy", {}).get("status"), CONCERN)
+
+    def test_what_a_website_shows_about_itself(self):
+        guide = {"url": "https://docs.site.example/terraform", "mentions": 40}
+        for number, (facts, section, usability, maintenance) in enumerate((
+                ({}, "Tools", UNKNOWN, UNKNOWN),
+                ({"documentation": guide, "dated": "2026-01-02"}, "Tools", VERIFIED, VERIFIED),
+                ({"documentation": {**guide, "mentions": 1}}, "Tools", UNKNOWN, UNKNOWN),
+                ({"mentions": 30}, "Tools", UNKNOWN, UNKNOWN),
+                ({"mentions": 30}, "Learning and Studying", VERIFIED, UNKNOWN),
+                ({"repositories": ["someone/unrelated"]}, "Tools", UNKNOWN, UNKNOWN))):
+            with self.subTest(facts=facts, section=section):
+                result = self.inspect(f"https://site.example/{number}", {**PAGE, **facts}, section=section)
+                self.assertEqual((result["usability"]["status"], result["maintenance"]["status"]), (usability, maintenance))
+
+    def test_page_facts_stay_on_the_site(self):
+        body = ('<a href="/docs/terraform">Terraform</a><a href="https://evil.example/docs/terraform">Terraform</a>'
+                '<a href="http://site.example/docs/x">Docs</a><time datetime="2026-01-02T00:00">x</time>'
+                '<time datetime="9999-01-01">x</time><a href="https://github.com/example/beta.git">code</a>')
+        with patch.object(review_prs, "fetch_page", side_effect=lambda url: (200, url, body)) as fetch:
+            facts = Backlog.original_page_facts("https://site.example/")
+        self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                         ["https://site.example/", "https://site.example/docs/terraform"])
+        self.assertEqual((facts["dated"], facts["repositories"]), ("2026-01-02", ["example/beta"]))
+
+    def test_evidence_in_an_older_shape_is_read_again(self):
+        store = review_prs.Store(self.data)
+        store.evidence("page:x", lambda: {"state": "ok"})
+        with patch.object(review_prs, "EVIDENCE", review_prs.EVIDENCE + 1):
+            self.assertIsNone(review_prs.Store(self.data).cached("page:x"))
 
     def test_statuses_that_block_reading_are_not_absence(self):
         for status, expected in ((404, "gone"), (410, "gone"), (403, None), (429, None), (500, None)):
@@ -296,6 +361,15 @@ class WorkflowTests(unittest.TestCase):
                 state = review_prs.describe_run({**run, **change}, "example/list", review_prs.Store(directory))
                 self.assertEqual(state["state"], expected)
                 self.assertEqual(state.get("deadline"), "2026-01-31T00:00:00+00:00" if expected == "approval" else None)
+
+    def test_cancelled_duplicate_does_not_hide_a_green_run(self):
+        run = {"id": 1, "name": "checks", "head_sha": "a", "html_url": "", "status": "completed", "updated_at": ""}
+        runs = [{**run, "conclusion": "cancelled", "created_at": "2026-01-01T00:00:09Z"},
+                {**run, "conclusion": "success", "created_at": "2026-01-01T00:00:01Z"}]
+        pulls = {"1": {"headRefOid": "a", "createdAt": "2026-01-01T00:00:00Z"}}
+        for batch in (runs, runs[::-1]):
+            with patch.object(review_prs, "api", return_value={"workflow_runs": batch}):
+                self.assertEqual(review_prs.workflow_runs("example/list", pulls, None)["1"]["checks"]["state"], "success")
 
     def test_approval_of_an_older_commit_is_not_current(self):
         pull = {"headRefOid": "new", "author": {"login": "someone"}, "reviews": {"nodes": [
