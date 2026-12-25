@@ -1,0 +1,66 @@
+name: review-backlog
+
+# Reviews every open pull request from the default branch, so ones whose own checks are
+# waiting for approval, expired, missed or blocked by a conflict are not forgotten.
+# It reads submitted commits as data and never runs them. Results are in the job summary
+# and the artifact; nothing is written to GitHub.
+on:
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  review:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Lychee
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          lycheeVersion: v0.24.2
+          args: --version
+          failIfEmpty: false
+          jobSummary: false
+
+      - name: Restore earlier evidence
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: reviews/evidence
+          key: reviews-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: reviews-
+
+      - name: Review open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/review_prs.py --all --data reviews
+
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f reviews/report/summary.md ]; then
+            cat reviews/report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Review incomplete" >> "$GITHUB_STEP_SUMMARY"
+            echo "The backlog was not read, so nothing was concluded." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reviews
+          path: reviews/report
+          retention-days: 14
