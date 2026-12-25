@@ -196,6 +196,15 @@ class ReviewTests(Backlog):
         self.assertEqual([item["name"] for item in record["items"]], ["beta"])
         self.assertIn("merge result pending", (self.data / "report/pr/1.md").read_text())
 
+    def test_conflict_is_compared_with_the_current_list(self):
+        self.open(1, self.entry(self.BETA))
+        self.commit({"README.md": README.replace("[alpha](https://github.com/example/alpha)", "[omega](https://omega.example)")})
+        self.review()
+        self.decide(1)
+        record = self.review()["1"]
+        self.assertEqual((record["merge"], record["reconsider"]), ("conflict", []))
+        self.assertEqual([other["name"] for other in record["items"][0]["closest"]["master"]], ["omega"])
+
     def test_links_master_already_removed_are_not_blamed_on_a_stale_branch(self):
         self.broken = {"https://guide.example"}
         self.open(1, self.entry(self.BETA))
@@ -554,8 +563,12 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(review_prs.graphql("query{x}")["body"], "RATE_LIMITED rate limit")
 
     def test_short_pause_is_waited_for(self):
-        self.answers((429, {"Retry-After": "7"}, "secondary rate limit"), (200, {}, {"a": 1}))
-        self.assertEqual((review_prs.api("x"), self.slept), ({"a": 1}, [7]))
+        self.answers((403, {"Retry-After": "300"}, "secondary rate limit"), (200, {}, {"a": 1}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual((review_prs.api("x"), self.slept), ({"a": 1}, [300]))
+            self.answers(*[(403, {"Retry-After": "300"}, "secondary rate limit")] * 9)
+            self.assertRaisesRegex(review_prs.QuotaUsed, r"after \w+ \d+, \d+:\d\d [AP]M New York time", review_prs.api, "x")
+        self.assertEqual(self.slept, [300, 300])
 
     def test_retries_are_bounded_and_missing_is_not_retried(self):
         self.answers(*[(502, {}, "")] * 9)
