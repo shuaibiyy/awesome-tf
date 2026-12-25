@@ -101,23 +101,23 @@ class Corpus:
     """Rank entries by shared distinctive words. A shortlist to compare, not a verdict."""
 
     def __init__(self, items):
-        self.items = list(items)  # dicts with name, text, url and where
-        self.counts = [self.count(item["text"]) for item in self.items]
+        self.items = list(items)  # dicts with name, text, section, url and where
+        self.counts = [self.count(item["text"], item["section"]) for item in self.items]
         seen = Counter(word for count in self.counts for word in count)
         self.weight = {word: math.log(1 + len(self.items) / n) for word, n in seen.items()}
         self.norms = [self.norm(count) for count in self.counts]
 
     @staticmethod
-    def count(text):
-        """Weigh a shared task more than a shared word."""
-        return Counter(words(text)) + Counter({name: 3 for name in tasks(text)})
+    def count(text, section):
+        """Weigh a shared task or section more than a shared word. Small sections say the most."""
+        return Counter(words(text)) + Counter({name: 3 for name in [*tasks(text), f"in {section}"]})
 
     def norm(self, count):
         return math.sqrt(sum((n * self.weight.get(word, 0)) ** 2 for word, n in count.items()))
 
-    def closest(self, text, skip, limit=5, floor=0.12):
-        """Return the most similar items for which skip(item) is false."""
-        query = self.count(text)
+    def closest(self, entry, skip, limit=5, floor=0.12):
+        """Return the items most similar to an entry for which skip(item) is false."""
+        query = self.count(entry.text, entry.section)
         size = self.norm(query)
         ranked = []
         for item, count, norm in zip(self.items, self.counts, self.norms):

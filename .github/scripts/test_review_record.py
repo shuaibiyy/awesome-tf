@@ -106,9 +106,22 @@ class ChangeTests(unittest.TestCase):
             ("- [beta](https://github.com/example/beta) - Visualize Terraform plans.", "thin"),
             ("- [beta](https://github.com/example/beta) - GitHub Action that comments on module changes.", "section"),
             ("- [terraform-provider-cup](https://github.com/example/terraform-provider-cup) - Manages every cup you own.", "section"),
+            ("- [Beta Academy](https://beta-academy.example/errors/state-lock) - Explains how to clear a state lock.", "site-name"),
         ):
             with self.subTest(line=line):
                 self.assertEqual(rules(review(add(line))), [rule])
+
+    def test_page_with_its_own_name_is_fine(self):
+        for line in ("- [State locks](https://beta-academy.example/errors/state-lock) - Explains how to clear a state lock.",
+                     "- [Beta Academy](https://beta-academy.example/) - Explains how to clear a state lock."):
+            with self.subTest(line=line):
+                self.assertEqual(rules(review(add(line))), [])
+
+    def test_free_provider_of_a_paid_service(self):
+        line = "- [terraform-provider-cup](https://github.com/example/terraform-provider-cup) - Manages cups and saucers in Cup."
+        record = review(add(line, "## Community providers\n\n"), "I work at Cup. The service has paid plans from $9.")
+        self.assertEqual(rules(record), [])
+        self.assertIn("service behind the provider", record["items"][0]["checks"]["disclosure"]["reason"])
 
     def test_change_that_master_already_has(self):
         record = self.assert_changes(BASE, [], [], body="")
@@ -145,11 +158,18 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("Other open pull requests were not compared.", compared["gaps"])
 
     def test_closest_entries_on_master_and_in_other_pulls(self):
-        rival = {"name": "peek", "url": "https://peek.example", "where": "#9",
+        rival = {"name": "peek", "url": "https://peek.example", "where": "#9", "section": "Tools",
                  "text": "- [peek](https://peek.example) - Terminal view of a plan tree."}
         closest = review(add(self.LINE), rivals=[rival])["items"][0]["closest"]
         self.assertEqual(closest["master"][0]["name"], "plan-viewer")
         self.assertEqual(closest["pulls"][0]["where"], "#9")
+
+    def test_small_section_brings_entries_that_share_no_words(self):
+        platforms = BASE + "\n## Platforms\n\n- [anvil](https://anvil.example) - Unified workflow.\n"
+        head = platforms + "- [brick](https://brick.example) - Hosted runs with policy gates for every team.\n"
+        submission = {"author": "someone", "body": BODY}
+        record = assess(submission, platforms, head)
+        self.assertEqual(record["items"][0]["closest"]["master"][0]["name"], "anvil")
 
 
 class IncompleteTests(unittest.TestCase):
