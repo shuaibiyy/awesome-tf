@@ -108,7 +108,7 @@ class Backlog(unittest.TestCase):
 
     def check_urls(self, urls, _):
         self.reads.append(("links", *urls))
-        return [f"{url}: 404" for url in urls if url in self.broken], []
+        return [f"{url}: Rejected status code: 404 Not Found" for url in urls if url in self.broken], []
 
     def open(self, number, files, body="I maintain it.", start=None):
         """Create or replace a pull request branch."""
@@ -213,7 +213,7 @@ class ReviewTests(Backlog):
         self.broken = {"https://github.com/example/beta"}
         self.open(1, self.entry(self.BETA))
         record = self.review()["1"]
-        self.assertEqual(record["links"]["failures"], ["https://github.com/example/beta: 404"])
+        self.assertEqual(record["links"]["failures"], ["https://github.com/example/beta: Rejected status code: 404 Not Found"])
         self.assertEqual(record["blockers"], ["review"])
 
     def test_missing_commits_are_a_gap(self):
@@ -390,12 +390,23 @@ class EvidenceTests(Backlog):
         self.assertEqual(review_prs.visible("a<!-- x --><script>b()</script><p title='y'>c</p><style>d"), "a c ")
         self.assertEqual(review_prs.title_of("<TITLE>\n A  b </title>"), "A b")
         start = time.monotonic()
-        for part in ("<!--", "<title", "<a ", '<a href="', "<time ", "<script", "#", "1 of "):
-            page = part * (400_000 // len(part))
+        for part in ("<!--", "<title", "<a ", '<a href="', "<time ", "<script", "#", "1 of ", 'href="x '):
+            page = "<a " * (part[0] == "h") + part * (400_000 // len(part))
             with patch.object(review_prs, "fetch_page", return_value=(200, "https://site.example", page)):
                 Backlog.original_page_facts("https://site.example")
             review_prs.Inspector.guidance(page, [])
         self.assertLess(time.monotonic() - start, 10)
+
+    def test_slow_server_is_given_up(self):
+        with patch.object(review_prs, "read_page", lambda _: time.sleep(5)):
+            start = time.monotonic()
+            self.assertRaisesRegex(review_prs.Unavailable, "too long", review_prs.fetch_page, "https://site.example", 0.1)
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_registry_outage_is_not_absence(self):
+        answers = {"registry.terraform.io": (200, "", '{"version": "1.0.0"}'), "api.opentofu.org": (503, "", "")}
+        with patch.object(review_prs, "fetch_page", lambda url: answers[url.split("/")[2]]):
+            self.assertRaises(review_prs.Unavailable, review_prs.registry_facts, "example", "beta")
 
     def test_numbers_of_any_length(self):
         long = {**REPOSITORY, "name": "example/long", "readme": "It checks " + "9" * 5000 + " of 36 lines."}
@@ -411,6 +422,9 @@ class EvidenceTests(Backlog):
         with patch.object(review_prs, "now", return_value=later):
             self.assertEqual(review_prs.Store(self.data).evidence("page:x", fail)["value"], {"state": "ok", "n": 1})
             self.assertEqual(review_prs.Store(self.data).evidence("page:x", lambda: {"state": "ok", "n": 2})["value"]["n"], 2)
+        with patch.object(review_prs, "now", return_value=later + timedelta(days=40)):
+            for _ in range(2):  # an outage this long says something about the project
+                self.assertEqual(review_prs.Store(self.data, refresh=True).evidence("page:x", fail)["value"]["state"], "lost")
 
 
 Backlog.original_page_facts = staticmethod(review_prs.page_facts)
@@ -500,6 +514,8 @@ class GitHubTests(unittest.TestCase):
                 self.assertEqual((len(self.asked), self.slept), (1, []))
 
     def test_submitted_text_cannot_fake_a_used_quota(self):
+        self.answers((200, {}, {"errors": [{"message": "You have exceeded a secondary rate limit."}]}))
+        self.assertRaises(review_prs.QuotaUsed, review_prs.graphql, "query{x}")
         self.answers((200, {}, {"data": {"rateLimit": {"cost": 1}, "body": "RATE_LIMITED rate limit"}}))
         self.assertEqual(review_prs.graphql("query{x}")["body"], "RATE_LIMITED rate limit")
 
@@ -681,10 +697,29 @@ class DecisionTests(Backlog):
             record = self.review(refresh=True)["1"]
         self.assertIn("registries: terraform, opentofu → none", " ".join(record["reconsider"]))
 
+    def test_formatting_and_neighbors_on_master(self):
+        self.decided()
+        self.commit({"README.md": README.replace("- [alpha](https://github.com/example/alpha) - Formats",
+                                                 "* [alpha](https://github.com/example/alpha)  -  Formats")})
+        self.assertEqual(self.review()["1"]["reconsider"], [])
+
+    def test_action_update_next_to_another_one(self):
+        name, lines = ".github/workflows/x.yml", [f"- uses: a/{letter}@{'1' * 40} # v1" for letter in "abcdefgh"]
+        self.commit({name: "\n".join(lines)})
+        self.root = self.git("rev-parse", "HEAD")
+        self.open(1, {name: "\n".join([lines[0].replace("1" * 40, "2" * 40), *lines[1:]])}, "")
+        self.runs["1"] = GREEN
+        self.review()
+        self.decide(1)
+        self.assert_stands()
+        self.commit({name: "\n".join([*lines[:-1], lines[-1].replace("1" * 40, "3" * 40)])})
+        self.assert_stands()
+
     def test_link_outage_is_not_a_dead_link(self):
         self.decided()
-        for why, expected in (("503 Service Unavailable", []), ("Connection failed", []),
-                              ("404 Not Found", ["new evidence about placement of beta (broken link: no → yes)"])):
+        for why, expected in (("Rejected status code: 503 Service Unavailable", []),
+                              ("Network error: could not connect (https://site.example/issue/404)", []),
+                              ("Rejected status code: 404 Not Found", ["new evidence about placement of beta (broken link: no → yes)"])):
             with self.subTest(why=why), patch.object(
                     check_new_links, "check_urls", lambda urls, _, why=why: ([f"{url}: {why}" for url in urls], [])):
                 self.assertEqual(self.review(refresh=True)["1"]["reconsider"], expected)
@@ -716,8 +751,11 @@ class DecisionTests(Backlog):
         self.decided()
         review = {"author": {"login": "other", "__typename": "User"}, "authorAssociation": "COLLABORATOR",
                   "state": "CHANGES_REQUESTED", "submittedAt": "2026-01-01T00:00:00Z", "commit": {"oid": self.pulls["1"]["headRefOid"]}}
-        self.pulls["1"]["reviews"] = {"nodes": [review]}
-        self.assertEqual(self.review()["1"]["blockers"], ["independent"])
+        approval = {**review, "author": {"login": "third", "__typename": "User"}, "state": "APPROVED"}
+        for nodes, expected in (([review], ["independent"]), ([{**review, "commit": {"oid": "older"}}], ["independent"]),
+                                ([review, approval], ["independent"]), ([review, {**review, "state": "APPROVED"}], ["ready"])):
+            self.pulls["1"]["reviews"] = {"nodes": nodes}
+            self.assertEqual(self.review()["1"]["blockers"], expected)
         self.pulls["1"].update(reviews={"nodes": []}, isDraft=True)
         self.assertIn("draft", self.review()["1"]["blockers"])
 

@@ -17,6 +17,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import socket
@@ -41,6 +42,8 @@ import review_report
 REPOSITORY = "shuaibiyy/awesome-tf"
 BRANCH = "master"
 FRESH = timedelta(days=7)
+OUTDATED = timedelta(days=30)  # after this, an outage is no longer a reason to trust what was read before
+MOST_ENTRIES = 20  # projects read for one pull request
 FRESH_PROBLEM = timedelta(days=1)  # look again soon at anything that failed or was blocked
 APPROVAL_WINDOW = timedelta(days=30)
 FIXED = ("scan:", "tree:")  # named after their content, so what was read once never goes stale
@@ -109,7 +112,8 @@ def request(*arguments):
         headers = {name.lower(): value.strip() for name, _, value in (line.partition(":") for line in head.splitlines()[1:])}
         if status == 200 and arguments[0] == "graphql":
             # Only GitHub's own error counts: descriptions and READMEs in the answer could say anything.
-            limited = any(error.get("type") in ("RATE_LIMIT", "RATE_LIMITED") for error in json.loads(body).get("errors", []))
+            limited = any(error.get("type") in ("RATE_LIMIT", "RATE_LIMITED") or "rate limit" in error.get("message", "").lower()
+                          for error in json.loads(body).get("errors", []))
         else:
             limited = status in (403, 429) and (headers.get("x-ratelimit-remaining") == "0" or "rate limit" in body.lower())
         if not limited:
@@ -211,9 +215,12 @@ class Store:
         except Exception as error:
             # Pages and registries are untrusted, so an odd answer must not stop the other reviews.
             value = {"state": "unavailable", "why": f"{type(error).__name__}: {error}"[:200]}
-            # Keep older good evidence instead of replacing it with an outage.
-            if (old := self.stored(key)) and old["value"].get("state") == "ok":
-                return old
+            # Keep older good evidence instead of replacing it with an outage, but not forever.
+            if old := self.stored(key):
+                if old["value"].get("state") == "ok" and now() - when(old["checked"]) < OUTDATED:
+                    return old
+                if old["value"].get("state") in ("ok", "lost"):
+                    value["state"] = "lost"
         return self.keep(key, value)
 
 
@@ -302,19 +309,35 @@ class PublicOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, stream, code, message, headers, address)
 
 
-def fetch_page(url, limit=2_000_000, seconds=45):
-    """Read a public page as text, up to a size and a time."""
+def fetch_page(url, seconds=45):
+    """Read a public page as text, but not for longer than this, whatever the server does."""
+    result = queue.Queue()
+
+    def read():
+        try:
+            result.put((read_page(url), None))
+        except Exception as error:
+            result.put((None, error))
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        page, error = result.get(timeout=seconds)
+    except queue.Empty:
+        raise Unavailable("the page took too long") from None
+    if error:
+        raise error
+    return page
+
+
+def read_page(url, limit=2_000_000):
     check_address(url)
     request = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; awesome-tf review; +https://github.com/shuaibiyy/awesome-tf)",
         "Accept": "text/html,application/json;q=0.9,*/*;q=0.5"})
-    end, body = time.monotonic() + seconds, b""
+    body = b""
     try:
         with urllib.request.build_opener(PublicOnly).open(request, timeout=20) as response:
             while len(body) < limit and (part := response.read1(65536)):
                 body += part
-                if time.monotonic() > end:
-                    raise Unavailable("the page took too long")
             return response.status, response.url, body[:limit].decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
         return error.code, error.url or url, ""
@@ -324,21 +347,20 @@ def fetch_page(url, limit=2_000_000, seconds=45):
 
 # Pages are untrusted and can be large, so these stop at the next "<" instead of searching the whole page.
 TAG = re.compile(r"<[^<>]*>?")
-ANCHOR = re.compile(r"<a\b[^<>]*?\bhref=[\"']([^\"'<>#]{1,500})[^<>]*>", re.I)
+ANCHOR = re.compile(r"<a\b[^<>]*>", re.I)
+HREF = re.compile(r"\bhref=[\"']([^\"'#]{1,500})", re.I)
 HIDDEN = re.compile(r"<!--|<(script|style|noscript)\b", re.I)
 
 
 def visible(body):
     """Return the text of an HTML page without scripts and markup."""
-    lower, kept, place = body.lower(), [], 0
+    kept, place = [], 0
     while match := HIDDEN.search(body, place):
         kept.append(body[place:match.start()])
-        end = f"</{match[1].lower()}" if match[1] else "-->"
-        place = lower.find(end, match.end())
-        if place < 0:
-            place = len(body)
+        end = re.compile(f"(?=</{match[1]})" if match[1] else "-->", re.I).search(body, match.end())
+        place = end.end() if end else len(body)
+        if not end:
             break
-        place += 0 if match[1] else len(end)
     kept.append(body[place:])
     return re.sub(r"\s+", " ", TAG.sub(" ", " ".join(kept)))
 
@@ -357,9 +379,11 @@ def documentation(address, body):
     host = urlsplit(address).netloc
     links = {}
     for match in ANCHOR.finditer(body):
+        if not (link := HREF.search(match[0][:2000])):
+            continue
         label = visible(body[match.end():match.end() + 300].partition("</a")[0])
         try:
-            target = urljoin(address, html.unescape(match[1]))
+            target = urljoin(address, html.unescape(link[1]))
             parts = urlsplit(target)
         except ValueError:
             continue
@@ -370,7 +394,7 @@ def documentation(address, body):
     for target in sorted(links, key=lambda target: (links[target], len(target), target))[:2]:
         try:
             status, _, page = fetch_page(target)
-        except Unavailable:
+        except (Unavailable, ValueError):
             continue
         if status == 200:
             found.append({"url": target, "mentions": mentions(visible(page))})
@@ -403,6 +427,8 @@ def registry_facts(namespace, name):
     status, _, body = fetch_page(
         f"https://api.opentofu.org/registry/docs/providers/{namespace.lower()}/{name}/index.json")
     versions = json.loads(body).get("versions", []) if status == 200 else []
+    if status not in (200, 404):
+        raise Unavailable(f"the OpenTofu Registry answered {status}")
     return {"state": "ok", "terraform": terraform.get("version"), "published": terraform.get("published_at"),
             "downloads": terraform.get("downloads"), "opentofu": versions[0]["id"] if versions else None}
 
@@ -447,8 +473,9 @@ class Inspector:
         item = self.project(slug)
         facts, seen = item["value"], item["checked"]
         home = f"https://github.com/{slug}"
-        if facts["state"] == "gone":
-            gone = check(CONCERN, "The repository was not found.", INSPECTED, [source(home, seen)], {"found": False})
+        if facts["state"] in ("gone", "lost"):
+            gone = check(CONCERN, "The repository was not found." if facts["state"] == "gone" else
+                         "The repository could not be read for over a month.", INSPECTED, [source(home, seen)], {"found": False})
             return {"maintenance": gone, "usability": gone}
         if facts["state"] != "ok":
             missing = check(UNKNOWN, "The repository could not be read. That says nothing about the project.")
@@ -589,8 +616,9 @@ class Inspector:
         item = self.store.evidence(f"page:{entry.url}", lambda: page_facts(entry.url))
         facts, seen = item["value"], item["checked"]
         evidence = [source(entry.url, seen)]
-        if facts["state"] == "gone":
-            gone = check(CONCERN, f"The page answered {facts['status']}.", INSPECTED, evidence, {"found": False})
+        if facts["state"] in ("gone", "lost"):
+            gone = check(CONCERN, f"The page answered {facts['status']}." if facts["state"] == "gone" else
+                         "The page could not be read for over a month.", INSPECTED, evidence, {"found": False})
             return {"maintenance": gone, "usability": gone}
         if facts["state"] != "ok":
             missing = check(UNKNOWN, "The page could not be read. That says nothing about the project.")
@@ -722,7 +750,8 @@ class Links:
         for url in urls:
             if failure := next((item for item in failures if item.startswith(f"{url}: ")), None):
                 why = failure.removeprefix(f"{url}: ")
-                gone = re.search(r"\b4\d\d\b", why)
+                # Lychee repeats the address in network errors, and addresses can contain numbers too.
+                gone = re.match(r"Rejected status code: 4\d\d\b", why)
                 found[url] = {"state": "failed", "why": why} if gone else {"state": "review"}
         return found
 
@@ -806,11 +835,14 @@ def human_review(pull):
     verdicts = [review for review in pull["reviews"]["nodes"]
                 if review["state"] in ("APPROVED", "CHANGES_REQUESTED") and review.get("authorAssociation") in MAINTAINERS
                 and (review["author"] or {}).get("login") not in (None, author)]
+    # A later approval by someone else, or an updated branch, does not settle an objection.
+    latest = {review["author"]["login"]: review["state"] for review in verdicts}
+    objections = sorted(name for name, state in latest.items() if state == "CHANGES_REQUESTED")
     if not verdicts:
-        return {"state": "none"}
+        return {"state": "none", "objections": []}
     last = verdicts[-1]
     return {"state": last["state"].lower(), "by": last["author"]["login"], "date": last["submittedAt"][:10],
-            "current": (last["commit"] or {}).get("oid") == pull["headRefOid"]}
+            "objections": objections, "current": (last["commit"] or {}).get("oid") == pull["headRefOid"]}
 
 
 def activity(pull):
@@ -892,10 +924,10 @@ class Review:
         links.check(set().union(*(self.alone(number, self.added_urls, links, proposal) or set()
                                   for number, proposal in read.items())))
         inspector = Inspector(self.store, parse(self.mirror.show(base)))
-        inspector.prefetch([entry for proposal in read.values() for entry in proposal["entries"]])
+        inspector.prefetch([entry for proposal in read.values() for entry in proposal["entries"][:MOST_ENTRIES]])
 
         def inspect(item):
-            for entry in item[1]["entries"]:
+            for entry in item[1]["entries"][:MOST_ENTRIES]:
                 self.alone(item[0], inspector, entry)
         with ThreadPoolExecutor(6) as pool:  # Fill the cache in parallel; records are built from it below.
             list(pool.map(inspect, read.items()))
@@ -954,7 +986,9 @@ class Review:
                 # The reviewer read the last report, so a push since then must show up as a change.
                 read = old_records.get(number, {}).get("schema") == SCHEMA
                 seen = old_records if read else records
-                if problem := review_decisions.invalid(decision, seen[number]):
+                unknown = [other for other in map(str, decision.get("compared", [])) if other not in seen]
+                problem = f"compared with {', '.join(unknown)}, which is not open" if unknown else None
+                if problem := problem or review_decisions.invalid(decision, seen[number]):
                     print(f"decisions.json: #{number} is not used: {problem}", file=sys.stderr)
                     records[number]["gaps"].append(f"The recorded decision is not used: {problem}.")
                     continue
@@ -988,7 +1022,10 @@ class Review:
             submission["merge"] = None if proposal["conflict"] else proposal["merge"]
             record = assess(submission, proposal["before"], proposal["after"], proposal["changes"],
                             conflict=proposal["conflict"], rivals=rivals,
-                            links=links.result(proposal["before"], proposal["after"]), inspect=inspector)
+                            links=links.result(proposal["before"], proposal["after"]),
+                            inspect=lambda entry: inspector(entry) if entry in proposal["entries"][:MOST_ENTRIES] else {})
+            if len(proposal["entries"]) > MOST_ENTRIES:
+                record["gaps"].append(f"Only the first {MOST_ENTRIES} projects were opened.")
         else:
             record = assess(submission, "", "", rivals=rivals)
             record |= {"merge": "unknown", "gaps": [f"Nothing was reviewed. {self.unread.get(number, '')}"],

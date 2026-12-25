@@ -116,9 +116,11 @@ def parse(markdown):
     """Return the entries. Lines that are too long or have an unusable link are left to review_text."""
     entries, section = [], ""
     for number, text in enumerate(markdown.splitlines(), 1):
+        if len(text) > LONGEST:
+            continue
         if heading := re.match(r"#{2,6}\s+(.+)", text):
             section = COMMENT.sub("", heading[1]).replace(MARKER, "").strip()
-        elif len(text) <= LONGEST and (match := ENTRY.match(text)) and readable(match["url"]):
+        elif (match := ENTRY.match(text)) and readable(match["url"]):
             entries.append(Entry(number, match["name"], match["url"], text.strip(), section))
     return entries
 
@@ -360,12 +362,14 @@ def text_item(before, after):
                        if line.strip() and number not in known)
     old, new = prose(before), prose(after)
     removed, added = sorted((old - new).elements()), sorted((new - old).elements())
-    if not removed and not added:
+    reordered = not removed and not added and before != after and not compare(parse(before), parse(after))
+    if not removed and not added and not reordered:
         return None
     item = dict.fromkeys(FILE_CHECKS, check(NOT_APPLICABLE, "Only README text changes."))
     item["scope"] = check(UNKNOWN, "Text or links outside the entries change. Read the diff.")
     return {"change": "files", "name": "README text", "url": "", "line": 0, "section": "", "kind": "maintenance",
-            "text": f"{len(added)} lines added and {len(removed)} removed outside the entries", "closest": None,
+            "text": "The order or spacing of lines changes" if reordered else
+                    f"{len(added)} lines added and {len(removed)} removed outside the entries", "closest": None,
             "digest": digest(removed, added), "basis": {name: {} for name in FILE_CHECKS}, "checks": item}
 
 
@@ -392,15 +396,15 @@ def file_item(changes):
     guarded = [name for name in files if SAFEGUARD.match(name)]
     # Line numbers move when master does, so the changed lines identify a change. Where a line sits
     # matters in a workflow, so those files count as a whole.
-    whole = [facts[3] for name, facts in sorted(changes["files"].items()) if name.startswith(".github/")]
+    routine = uses and same_actions and len(re.findall(r"^[+-](?!\+\+ |-- )", diff, re.M)) == 2 * len(uses)
+    whole = [] if routine else [facts[3] for name, facts in sorted(changes["files"].items()) if name.startswith(".github/")]
     modes = [[name, facts[0], facts[1], facts[4]] for name, facts in sorted(changes["files"].items())]
     lines = re.findall(r"^(?![ @]|diff |index ).+", diff, re.M)
     if not guarded:
         privileges = check(NOT_APPLICABLE, "No workflow, script or checker configuration changes.")
     elif PRIVILEGED.search(workflows):
         privileges = check(CONCERN, "An added line mentions a privileged trigger, a secret or write access.", INSPECTED)
-    elif len(uses) and same_actions and all(name.startswith(".github/workflows/") for name in guarded) \
-            and len(re.findall(r"^[+-](?!\+\+ |-- )", diff, re.M)) == 2 * len(uses):
+    elif routine and all(name.startswith(".github/workflows/") for name in guarded):
         privileges = check(VERIFIED, "Only action versions change.", INSPECTED)
     else:
         privileges = check(UNKNOWN, "This changes the repository's own checks. Read the diff.")

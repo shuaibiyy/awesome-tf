@@ -113,8 +113,8 @@ def compared(decision):
 
 
 def listing(entries):
-    """Index the entries on master, so that a change to one of them can be noticed."""
-    return {key_of(entry.url): digest(entry.text, entry.section) for entry in entries}
+    """Index the entries on master, so that a change to one of them can be noticed. Formatting does not count."""
+    return {key_of(entry.url): digest(entry.text.lstrip("-*+ \t").split(), entry.section) for entry in entries}
 
 
 def pin(record, records, decision, listed):
@@ -129,7 +129,7 @@ def pin(record, records, decision, listed):
         "evidence": {item_key(item): item["basis"] for item in record["items"]},
         "compared": {number: proposal(records[number]) for number in compared(decision) if number in records},
         "listed": {key: listed[key] for key in known if key in listed},
-        "open": {number: digest(proposal(other)) for number, other in records.items()},
+        "open": {number: digest(proposal(other)) for number, other in records.items() if other["merge"] != "unknown"},
     }
 
 
@@ -197,6 +197,11 @@ def reconsider(record, records, decision, listed, earlier):
     return reasons, affected
 
 
+def alike(other):
+    """Tell whether two entries share a subject. Sharing only a small section, such as Books, is not enough."""
+    return other["score"] >= OVERLAP and sum(not word.startswith("in ") for word in other["shared"]) >= 2
+
+
 def overlaps(record, records, was, earlier):
     """Name similar projects that are new, or that said something else when the decision was made."""
     known = {entry["address"] for pull in was["compared"].values() for entry in pull.values()}
@@ -205,7 +210,7 @@ def overlaps(record, records, was, earlier):
         closest = item["closest"] or {}
         for other in closest.get("pulls") or []:
             number = other["where"].strip("#")
-            if other["score"] < OVERLAP or number in was["compared"] or records[number]["merge"] == "unknown":
+            if not alike(other) or number in was["compared"] or records[number]["merge"] == "unknown":
                 continue
             if number not in was["open"]:
                 found.append(f"a similar project, {other['name']}, was submitted in #{number}")
@@ -213,7 +218,7 @@ def overlaps(record, records, was, earlier):
                 found.append(f"#{number}, which adds the similar project {other['name']}, changed")
         for other in closest.get("master") or []:
             key = key_of(other["url"])
-            if other["score"] >= OVERLAP and earlier is not None and key not in earlier and key not in known:
+            if alike(other) and earlier is not None and key not in earlier and key not in known:
                 found.append(f"a similar project, {other['name']}, was added to the list")
     return list(dict.fromkeys(found))
 
@@ -228,9 +233,8 @@ def blockers(record):
              "independent": bool(decision.get("independent")), "judgment": outcome == "maintainer",
              "held": outcome == "defer" or bool(decision.get("hold")), "edits": outcome == "edits"}
     if outcome in ("accept", "edits"):
-        review = record["human"]
         found["draft"] = record["draft"]
-        found["independent"] |= review["state"] == "changes_requested" and review["current"]
+        found["independent"] |= bool(record["human"]["objections"])
     if outcome != "decline":
         found |= {"conflict": record["merge"] == "conflict", "approval": hosted == "approval",
                   "ci": hosted not in ("success", "approval") and record["merge"] != "conflict"}

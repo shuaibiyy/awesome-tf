@@ -167,6 +167,12 @@ class FileTests(unittest.TestCase):
                 items = review(BASE.replace(old, new), "")["items"]
                 self.assertIn("README text", [item["name"] for item in items])
 
+    def test_reordering_is_a_change(self):
+        lines = BASE.splitlines(True)
+        head = "".join([*lines[:8], lines[9], lines[8], *lines[10:]])
+        record = review(head, "")
+        self.assertEqual([item["text"] for item in record["items"]], ["The order or spacing of lines changes"])
+
     def test_unusable_link_is_not_an_entry(self):
         for line in ("- [beta](https://[evil) - Prints modules.", "- [" + "x" * 5000 + "](https://a.example) - Prints modules."):
             record = review(add(line), "")
