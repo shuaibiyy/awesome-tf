@@ -36,9 +36,8 @@ HOSTILE = ("- [beta](https://github.com/example/beta) - Prints </details><script
            "[click](javascript:alert(1)) @everyone for each module.")
 REPOSITORY = {"state": "ok", "name": "example/beta", "archived": False, "license": "MIT", "pushed": "2026-01-01T00:00:00Z",
               "commit": "d" * 40, "stars": 1, "fork": None, "releases": [], "readme": "# Beta\n\n## Install\n\n```\nterraform plan\n```\n",
-              "readme_path": "README.md", "files": 3, "tests": 1, "terraform_files": 0, "examples": 0, "workflows": 0,
-              "resources": []}
-PAGE = {"state": "ok", "final": "https://site.example/tool", "title": "Tool", "mentions": 2, "length": 900,
+              "readme_path": "README.md", "tests": 1, "resources": []}
+PAGE = {"state": "ok", "final": "https://site.example/tool", "mentions": 2, "length": 900,
         "dated": None, "repositories": [], "documentation": None}
 DECISION = {"outcome": "accept", "recommendation": "Include it.", "action": "Merge.", "for": "Fills a gap.",
             "against": "It is new.", "checks": {name: {"status": "verified", "reason": reason} for name, reason in (
@@ -431,7 +430,6 @@ class EvidenceTests(Backlog):
 
     def test_page_text_is_read_in_linear_time(self):
         self.assertEqual(review_prs.visible("a<!-- x --><script>b()</script><p title='y'>c</p><style>d"), "a c ")
-        self.assertEqual(review_prs.title_of("<TITLE>\n A  b </title>"), "A b")
         start = time.monotonic()
         for part in ("<!--", "<title", "<a ", '<a href="', "<time ", "<script", "#", "1 of ", 'href="x '):
             page = "<a " * (part[0] == "h") + part * (400_000 // len(part))
@@ -612,7 +610,7 @@ class GitHubTests(unittest.TestCase):
                      (200, {}, {"path": "README.adoc", "content": "QmV0YQ=="}), (200, {}, {"tree": []}))
         with tempfile.TemporaryDirectory() as directory:
             empty, other = (review_prs.read_projects(["example/beta"], review_prs.Store(directory))["example/beta"] for _ in "ab")
-        self.assertEqual((empty["readme"], empty["files"], other["readme"]), ("", 0, "Beta"))
+        self.assertEqual((empty["readme"], empty["tests"], other["readme"]), ("", 0, "Beta"))
 
 
 class DecisionTests(Backlog):

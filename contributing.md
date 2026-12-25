@@ -17,6 +17,7 @@
   * a hosted tool: how to try it, what it costs, and what happens to state, plans and credentials
   * a security, cost or diagram tool: what it cannot detect, estimate or draw
   * an AI tool: a Terraform example that someone can repeat, and what is sent to which service
+* Put the entry in alphabetical order if its section is sorted, and otherwise next to similar entries. Add :heavy_dollar_sign: at the end when the project itself costs money. A free provider for a paid service does not need it.
 * Use a neutral, factual description in the appropriate category. Avoid marketing slogans. A landing page without substantive project information may be declined. Check for existing entries, including other names for the same product; explain why a separate entry is useful.
 * Check the links yourself. If automated access is blocked, explain how a reviewer can verify the resource. A checker failure or temporary outage alone does not establish deception.
 * If a maintainer asks for a change, reply within 60 days, even if only to say that you need more time. After that we may close the pull request. You are welcome to ask us to reopen it, or to send a new one, at any time.
@@ -29,7 +30,7 @@ Consider maintenance context such as release notes, documented limitations, and 
 
 CI fills in a review checklist in the job summary and posts notices that point out possible duplicates, tracking parameters, edited descriptions, missing affiliation, and unclear use of :heavy_dollar_sign:. They come from simple pattern matching: use them as prompts, not as reasons to accept or decline. No notice does not mean the entry was reviewed, and a check marked "unknown" is one nobody has answered.
 
-Maintainers can compare submissions with each other and keep their decisions locally. This needs `gh`, `git`, and `lychee`, and never changes anything on GitHub:
+Maintainers can compare submissions with each other and keep their decisions locally. This needs Python 3.12, Git 2.38, `gh` and `lychee`, or later versions, and never changes anything on GitHub:
 
 ```sh
 python3 .github/scripts/review_prs.py --all           # review every open pull request

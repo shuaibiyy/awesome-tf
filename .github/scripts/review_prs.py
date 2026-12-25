@@ -43,7 +43,7 @@ REPOSITORY = "shuaibiyy/awesome-tf"
 BRANCH = "master"
 FRESH = timedelta(days=7)
 OUTDATED = timedelta(days=30)  # after this, an outage is no longer a reason to trust what was read before
-MOST_ENTRIES = 20  # projects read for one pull request
+MOST_ENTRIES = 10  # projects read for one pull request
 FRESH_PROBLEM = timedelta(days=1)  # look again soon at anything that failed or was blocked
 APPROVAL_WINDOW = timedelta(days=30)
 LONGEST_PAUSE = 330  # seconds; GitHub usually asks for up to five minutes when an account is busy
@@ -80,7 +80,7 @@ DOCUMENTATION = re.compile(r"\b(?:docs?|documentation|guides?|reference)\b", re.
 
 PULLS = """query($owner:String!,$name:String!,$after:String){rateLimit{cost} repository(owner:$owner,name:$name){
 pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
-pageInfo{hasNextPage endCursor} nodes{number title body url isDraft createdAt updatedAt headRefOid authorAssociation
+pageInfo{hasNextPage endCursor} nodes{number title body url isDraft createdAt headRefOid authorAssociation
 author{login __typename} reviews(last:20){nodes{author{login __typename} authorAssociation state submittedAt commit{oid}}}
 comments(last:20){nodes{author{login __typename} authorAssociation createdAt}}
 timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
@@ -91,7 +91,7 @@ workflowRun{event url createdAt updatedAt workflow{name}}}}}}}}}}}"""
 READMES = (".github/README.md", "README.md", "readme.md", "Readme.md", "README.rst", "README", "docs/README.md")
 PROJECT = """repository(owner:%s,name:%s){nameWithOwner isFork parent{nameWithOwner} isArchived stargazerCount pushedAt licenseInfo{spdxId}
 defaultBranchRef{target{oid}} releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
-tagName publishedAt isDraft releaseAssets{totalCount}}} """ + " ".join(
+tagName isDraft}} """ + " ".join(
     f'readme{index}:object(expression:"HEAD:{path}"){{... on Blob{{text}}}}' for index, path in enumerate(READMES)) + "}"
 BATCH = 20  # projects in one query; each batch costs about one point
 
@@ -269,11 +269,10 @@ def project_facts(slug, repo, store):
         "fork": (repo["parent"] or {}).get("nameWithOwner") if repo["isFork"] else None,
         "license": (repo["licenseInfo"] or {}).get("spdxId"), "pushed": repo["pushedAt"] or "",
         "commit": commit, "stars": repo["stargazerCount"],
-        "releases": [{"tag": item["tagName"], "date": item["publishedAt"], "assets": item["releaseAssets"]["totalCount"]}
+        "releases": [{"tag": item["tagName"]}
                      for item in repo["releases"]["nodes"] if not item["isDraft"]],
         "readme": (readme or "")[:60000], "readme_path": path,
-        **{name: files.get(name, 0) for name in ("files", "tests", "terraform_files", "examples", "workflows")},
-        "resources": files.get("resources", []),
+        "tests": files.get("tests", 0), "resources": files.get("resources", []),
     }
 
 
@@ -284,12 +283,9 @@ def file_facts(slug, commit):
     paths = [item["path"] for item in tree.get("tree", [])]
     documented = re.compile(r"(?:^|/)docs/(?:resources|data-sources|r|d)/([\w-]+)\.(?:md|html\.markdown)$")
     return {
-        "state": "ok", "files": len(paths),
+        "state": "ok",
         "tests": sum(bool(re.search(r"_test\.|\.tftest\.|(?:^|/)test_|\.(?:test|spec)\.|(?:^|/)tests?/", path))
                      for path in paths),
-        "terraform_files": sum(path.endswith((".tf", ".tf.json", ".hcl", ".tofu")) for path in paths),
-        "examples": sum(bool(re.search(r"(?:^|/)examples?/", path)) for path in paths),
-        "workflows": sum(path.startswith(".github/workflows/") for path in paths),
         "resources": sorted({match[1] for path in paths if (match := documented.search(path))}),
     }
 
@@ -384,11 +380,6 @@ def visible(body):
     return re.sub(r"\s+", " ", TAG.sub(" ", " ".join(kept)))
 
 
-def title_of(body):
-    start = re.search(r"<title\b[^<>]*>", body, re.I)
-    return re.sub(r"\s+", " ", body[start.end():start.end() + 500].partition("<")[0]).strip()[:200] if start else ""
-
-
 def mentions(text):
     return len(re.findall(r"terraform|opentofu", text, re.I))
 
@@ -431,7 +422,7 @@ def page_facts(url):
                        r'(?:modified|published)_time"\s+content="(\d{4}-\d\d-\d\d)', body)
     today = str(now().date())
     repositories = re.findall(r"https://github\.com/([\w.-]+/[\w.-]+)", body)
-    return {"state": "ok", "final": final, "title": title_of(body),
+    return {"state": "ok", "final": final,
             "mentions": mentions(text), "length": len(text),
             "data": "says" if PROMISE.search(text) else "policy" if POLICY.search(text) else "silent",
             "prices": bool(PRICES.search(text)),
@@ -450,8 +441,7 @@ def registry_facts(namespace, name):
     versions = json.loads(body).get("versions", []) if status == 200 else []
     if status not in (200, 404):
         raise Unavailable(f"the OpenTofu Registry answered {status}")
-    return {"state": "ok", "terraform": terraform.get("version"), "published": terraform.get("published_at"),
-            "downloads": terraform.get("downloads"), "opentofu": versions[0]["id"] if versions else None}
+    return {"state": "ok", "terraform": terraform.get("version"), "opentofu": versions[0]["id"] if versions else None}
 
 
 def github_slug(url):

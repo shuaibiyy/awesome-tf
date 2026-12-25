@@ -220,7 +220,12 @@ class FileTests(unittest.TestCase):
         lines = BASE.splitlines(True)
         head = "".join([*lines[:8], lines[9], lines[8], *lines[10:]])
         record = review(head, "")
-        self.assertEqual([item["text"] for item in record["items"]], ["The order or spacing of lines changes"])
+        self.assertEqual([item["text"] for item in record["items"]], ["The order of other lines changes"])
+        other = review("".join([*lines[:9], lines[10], lines[9], *lines[11:]]), "")
+        self.assertNotEqual(record["items"][0]["digest"], other["items"][0]["digest"])
+        both = review(head.replace("## Tools\n\n", "## Tools\n\n- [beta](https://beta.example) - Prints which modules a change affects.\n"))
+        self.assertEqual([item["name"] for item in both["items"]], ["beta", "README text"])
+        self.assertEqual([item["text"] for item in review(BASE + "\n", "")["items"]], ["Only spacing changes"])
 
     def test_unusable_link_is_not_an_entry(self):
         for line in ("- [beta](https://[evil) - Prints modules.", "- [" + "x" * 5000 + "](https://a.example) - Prints modules."):
