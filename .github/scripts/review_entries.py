@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Point reviewers at README entries that need a closer look. Findings never fail the check."""
+"""Assess a pull request against the review checklist. Findings never fail the check."""
 
 import argparse
 from collections import Counter
@@ -9,6 +9,10 @@ import re
 import subprocess
 from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from review_model import (
+    CHECKLIST, CLAIM, CONCERN, INSPECTED, NOT_APPLICABLE, SCHEMA, TESTED, UNKNOWN, VERIFIED, Corpus,
+    check, code_span, kind_of)
 
 MARKER = ":heavy_dollar_sign:"
 ENTRY = re.compile(
@@ -43,12 +47,45 @@ NOT_PAID = re.compile(
     r"\b(?:no|not|non|never|nothing|without|isn['’]t)\b[^.;\n]{0,40}?"
     r"\b(?:paid|pricing|subscriptions?|commercial|sold|compensated)\b", re.I)
 
+PROMOTIONAL = re.compile(
+    r"\b(?:best|leading|powerful|blazing\w*|revolutionary|seamless(?:ly)?|cutting-edge|next-gen\w*|"
+    r"ultimate|effortless(?:ly)?|world-class|enterprise-grade|agentic)\b|\b100%", re.I)
+COMPARATIVE = re.compile(
+    r"\b(?:successor|replacement for|alternative to|better than|faster than|unlike|archived|abandoned)\b", re.I)
+ACTION = re.compile(r"\]\([^)]*\)\s*[-–—]\s*(?:an? )?GitHub Action\b", re.I)
+USES = re.compile(r"^\+\s*(?:-\s*)?uses:\s*(\S+)", re.M)
+PRIVILEGED = re.compile(r"^\+.*(?:pull_request_target|workflow_run|secrets\.|:\s*write\b|write-all)", re.M)
+MARKER_OR_LINK = re.compile(r":\w+:|[\[\]()]")
+SAFEGUARD = re.compile(r"^(?:\.github/|lychee\.toml$|\.typos\.toml$)")
+
+# What a reviewer should do about each prompt. Fixed text, so it is safe to render anywhere.
+ADVICE = {
+    "affiliation": "Ask the author to state their affiliation, or that they have none.",
+    "changed-description": "Check the new wording against the project. The link check cannot.",
+    "changed-link": "Confirm the new link is the same project.",
+    "comparative": "Check the claim about another project, or ask for neutral wording.",
+    "duplicate": "Keep one entry, or ask why both are useful.",
+    "monetization": "Find out what is paid, then decide whether the paid marker fits.",
+    "promotional": "Suggest a neutral, factual description.",
+    "same-name": "Confirm the entries are different projects.",
+    "section": "Consider the section that matches this kind of project.",
+    "thin": "Ask what the reader can do with it.",
+    "tracking-url": "Ask for the canonical URL.",
+}
+
 
 class Entry(NamedTuple):
     line: int
     name: str
     url: str
     text: str
+    section: str = ""
+
+
+class Change(NamedTuple):
+    kind: str  # added, edited, relinked, moved or removed
+    entry: Entry
+    old: Entry | None = None
 
 
 class Finding(NamedTuple):
@@ -58,10 +95,13 @@ class Finding(NamedTuple):
 
 
 def parse(markdown):
-    matches = ((number, text, ENTRY.match(text))
-               for number, text in enumerate(markdown.splitlines(), 1))
-    return [Entry(number, match["name"], match["url"], text.strip())
-            for number, text, match in matches if match]
+    entries, section = [], ""
+    for number, text in enumerate(markdown.splitlines(), 1):
+        if heading := re.match(r"#{2,6}\s+(.+)", text):
+            section = COMMENT.sub("", heading[1]).replace(MARKER, "").strip()
+        elif match := ENTRY.match(text):
+            entries.append(Entry(number, match["name"], match["url"], text.strip(), section))
+    return entries
 
 
 def tracking_parameters(url):
@@ -81,47 +121,63 @@ def identity(url):
     return host, path, query
 
 
+def compare(base, head):
+    """Pair up the entries of two README versions and describe what changed."""
+    left = list(base)
+
+    def take(match):
+        old = next((old for old in left if match(old)), None)
+        if old:
+            left.remove(old)
+        return old
+
+    remaining = [entry for entry in head
+                 if not take(lambda old: (old.text, old.section) == (entry.text, entry.section))]
+    changes = []
+    for entry in remaining:
+        if old := take(lambda old: old.text == entry.text):
+            changes.append(Change("moved", entry, old))
+    moved = {change.entry.line for change in changes}
+    for entry in remaining:
+        if entry.line in moved:
+            continue
+        key = identity(entry.url)
+        if old := take(lambda old: identity(old.url) == key):
+            changes.append(Change("edited", entry, old))
+        elif old := take(lambda old: old.name == entry.name):
+            changes.append(Change("relinked", entry, old))
+        else:
+            changes.append(Change("added", entry))
+    changes += [Change("removed", old) for old in left]
+    return changes
+
+
 def review_entries(base_markdown, head_markdown):
     """Return the new entries and the findings for entries a change adds or edits."""
     base, head = parse(base_markdown), parse(head_markdown)
-    unchanged = Counter(entry.text for entry in base)
-    touched = []
-    for entry in head:
-        if unchanged[entry.text]:
-            unchanged[entry.text] -= 1
-        else:
-            touched.append(entry)
+    changes = [change for change in compare(base, head) if change.kind not in {"moved", "removed"}]
     keys = {entry.line: identity(entry.url) for entry in head}
-    touched_lines = {entry.line for entry in touched}
-    # What is left in `unchanged` was removed, or is the old side of an edit.
-    replaced = [entry for entry in base if unchanged[entry.text]]
+    touched_lines = {change.entry.line for change in changes}
     known_urls = set(URL.findall(base_markdown))
-    added, findings = [], []
-    for entry in touched:
-        key = keys[entry.line]
-        same_link = next((old for old in replaced if identity(old.url) == key), None)
-        same_name = next((old for old in replaced if old.name == entry.name), None)
-        old = same_link or same_name
-        if old:
-            replaced.remove(old)
-            if same_link:
-                findings.append(Finding("changed-description", entry.line,
-                                        f"The text of \"{entry.name}\" changed but its link did not, so "
-                                        "link checks cannot confirm the new wording."))
-            else:
+    findings = []
+    for kind, entry, old in changes:
+        if kind == "edited":
+            findings.append(Finding("changed-description", entry.line,
+                                    f"The text of \"{entry.name}\" changed but its link did not, so "
+                                    "link checks cannot confirm the new wording."))
+        else:
+            if kind == "relinked":
                 findings.append(Finding("changed-link", entry.line,
                                         f"\"{entry.name}\" now links to {entry.url} instead of {old.url}. "
                                         "Confirm it is the same project."))
-        else:
-            added.append(entry)
             for other in head:
                 # When a change adds both sides of a pair, report it once, on the second.
                 if other.line == entry.line or (other.line in touched_lines and other.line > entry.line):
                     continue
-                if keys[other.line] == key:
+                if keys[other.line] == keys[entry.line]:
                     findings.append(Finding("duplicate", entry.line,
                                             f"\"{entry.name}\" has the same link as line {other.line}."))
-                elif other.name.casefold() == entry.name.casefold():
+                elif kind == "added" and other.name.casefold() == entry.name.casefold():
                     findings.append(Finding("same-name", entry.line,
                                             f"\"{entry.name}\" has the same name as line {other.line}. "
                                             "Confirm they are different projects."))
@@ -130,7 +186,30 @@ def review_entries(base_markdown, head_markdown):
                 findings.append(Finding("tracking-url", entry.line,
                                         f"{url} has a possible tracking parameter ({', '.join(names)}). "
                                         "Prefer the canonical URL."))
-    return added, findings
+    return [change.entry for change in changes if change.kind == "added"], findings
+
+
+def review_wording(changes, sections):
+    """Point at wording and placement the contribution guide asks reviewers to look at."""
+    findings = []
+    for kind, entry, old in changes:
+        if kind not in {"added", "edited"}:
+            continue
+        prose = URL.sub("", entry.text.split("](", 1)[1])
+        before = old.text if old else ""
+        for rule, pattern in (("promotional", PROMOTIONAL), ("comparative", COMPARATIVE)):
+            if (match := pattern.search(prose)) and match[0].lower() not in before.lower():
+                findings.append(Finding(rule, entry.line, f"\"{entry.name}\" says \"{match[0]}\"."))
+        if kind == "added" and len(re.findall(r"\w+", MARKER_OR_LINK.sub(" ", prose))) < 5:
+            findings.append(Finding("thin", entry.line, f"\"{entry.name}\" has almost no description."))
+        if kind == "added" and entry.section == "Tools" and "CI" in sections and ACTION.search(entry.text):
+            findings.append(Finding("section", entry.line,
+                                    f"\"{entry.name}\" is a GitHub Action, and there is a CI section."))
+        if kind == "added" and entry.name.lower().startswith("terraform-provider-") \
+                and "provider" not in entry.section.lower():
+            findings.append(Finding("section", entry.line,
+                                    f"\"{entry.name}\" is a provider listed under \"{entry.section}\"."))
+    return findings
 
 
 def review_submission(added, body, author):
@@ -160,13 +239,201 @@ def review_submission(added, body, author):
     return findings
 
 
+def entry_checks(change, rules, stated, links, inspected, conflict):
+    """Answer what can be answered without judgment, and say what is missing for the rest."""
+    kind = change.kind
+    if kind in {"moved", "removed"}:
+        checks = dict.fromkeys(("purpose", "value", "usability", "accuracy", "maintenance", "disclosure"),
+                               check(NOT_APPLICABLE, "The entry's text did not change."))
+        if kind == "removed":
+            checks = dict.fromkeys(checks, check(NOT_APPLICABLE, "The entry is being removed."))
+            checks["maintenance"] = check(UNKNOWN, "Confirm that the project is gone or superseded.")
+        checks["placement"] = check(UNKNOWN, "Confirm that the change belongs in this pull request."
+                                    if kind == "removed" else "Confirm that the new section fits better.")
+        return checks
+    checks = {
+        "purpose": check(CONCERN, "The description does not say what the reader can do with it.", INSPECTED)
+        if "thin" in rules else check(UNKNOWN, "No reviewer has recorded who this helps, and how."),
+        "value": check(CONCERN, "The same project may be listed already.", INSPECTED)
+        if "duplicate" in rules else check(UNKNOWN, "No reviewer has compared it with the closest entries."),
+        "usability": check(UNKNOWN, "The project was not opened in this run."),
+        "maintenance": check(UNKNOWN, "The project was not opened in this run."),
+    }
+    checks.update({name: result for name, result in inspected.items() if checks.get(name, {}).get("status") != CONCERN})
+    if wording := rules & {"changed-description", "promotional", "comparative"}:
+        checks["accuracy"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(wording)), INSPECTED)
+    else:
+        checks.setdefault("accuracy", check(UNKNOWN, "No reviewer has compared the claims with the project."))
+    if "changed-link" in rules:
+        checks["maintenance"] = check(CONCERN, ADVICE["changed-link"], INSPECTED)
+    if asked := rules & {"affiliation", "monetization"}:
+        checks["disclosure"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(asked)), INSPECTED)
+    elif kind != "added":
+        checks["disclosure"] = check(NOT_APPLICABLE, "No new project is submitted.")
+    elif stated:
+        checks["disclosure"] = check(UNKNOWN, "An affiliation is stated. Cost and access terms were not checked.", CLAIM)
+    else:
+        checks["disclosure"] = check(UNKNOWN, "The affiliation could not be read.")
+    if asked := rules & {"tracking-url", "same-name", "section"}:
+        checks["placement"] = check(CONCERN, " ".join(ADVICE[rule] for rule in sorted(asked)), INSPECTED)
+    elif links and links["status"] == "failed":
+        checks["placement"] = check(CONCERN, "A link check failed for this pull request.", TESTED)
+    elif conflict:
+        checks["placement"] = check(UNKNOWN, "The branch conflicts with master, so the merged result cannot be checked yet.")
+    elif links and links["status"] == "passed":
+        checks["placement"] = check(VERIFIED, "The link check passed. The section is still a judgment.", TESTED)
+    else:
+        checks["placement"] = check(UNKNOWN, "The links were not fully checked in this run.")
+    return checks
+
+
+def file_item(diff):
+    """Describe changes outside the README, or return None when there are none."""
+    files = sorted({name for name in re.findall(r"^(?:---|\+\+\+) [ab]/(.+)$", diff, re.M)})
+    if not files:
+        return None
+    uses = USES.findall(diff)
+    loose = [action for action in uses if not action.startswith("./") and not re.search(r"@[0-9a-f]{40}$", action)]
+    guarded = [name for name in files if SAFEGUARD.match(name)]
+    if not guarded:
+        privileges = check(NOT_APPLICABLE, "No workflow, script or checker configuration changes.")
+    elif PRIVILEGED.search(diff):
+        privileges = check(CONCERN, "An added line mentions a privileged trigger, a secret or write access.", INSPECTED)
+    elif len(uses) and all(name.startswith(".github/workflows/") for name in guarded) \
+            and len(re.findall(r"^\+(?!\+\+ )", diff, re.M)) == len(uses):
+        privileges = check(VERIFIED, "Only action versions change.", INSPECTED)
+    else:
+        privileges = check(UNKNOWN, "This changes the repository's own checks. Read the diff.")
+    return {
+        "change": "files", "name": f"{len(files)} other file{'s' * (len(files) > 1)}", "url": "", "line": 0,
+        "section": "", "text": ", ".join(files), "kind": "maintenance", "closest": None,
+        "checks": {
+            "scope": check(UNKNOWN, "Compare the diff with the description."),
+            "pinning": check(NOT_APPLICABLE, "No action references change.") if not uses else
+            check(CONCERN, "An action is not pinned to a full commit hash.", INSPECTED) if loose else
+            check(UNKNOWN, "Every changed action uses a full commit hash. Confirm that it matches the version.", INSPECTED),
+            "privileges": privileges,
+            "compatibility": check(UNKNOWN, "Read the release notes and look for a green hosted run.")
+            if guarded else check(NOT_APPLICABLE, "Nothing executable changes."),
+        },
+    }
+
+
+def next_step(record, links):
+    """Pick the one thing that moves the pull request forward."""
+    rules = sorted({finding["rule"] for finding in record["findings"]} & ADVICE.keys())
+    if record["merge"] == "conflict":
+        return {"by": "author", "action": "Ask for a rebase. GitHub runs no checks on a conflicted branch."}
+    if not record["items"]:
+        return {"by": "maintainer", "action": "Confirm that master already has this change, then close."}
+    if links and links["status"] == "failed":
+        return {"by": "author", "action": "Ask for a fix for the failed link check."}
+    if rules:
+        return {"by": "reviewer", "action": "Check these prompts, and ask the author where they hold: "
+                                            + ", ".join(rules) + "."}
+    if all(item["change"] == "files" for item in record["items"]):
+        return {"by": "reviewer", "action": "Read the diff and the hosted run."}
+    return {"by": "reviewer", "action": "Open the project and record its purpose and value. Nothing here did that."}
+
+
+def assess(submission, base_markdown, head_markdown, diff="", *, conflict=False, rivals=None,
+           links=None, inspect=None):
+    """Build the review record for one pull request.
+
+    rivals lists entries from other open pull requests, or is None when they were not compared.
+    links is None when no link check ran. inspect returns checks backed by looking at the project.
+    """
+    base, head = parse(base_markdown), parse(head_markdown)
+    changes = compare(base, head)
+    added, findings = review_entries(base_markdown, head_markdown)
+    findings += review_wording(changes, {entry.section for entry in head})
+    body = submission.get("body") or ""
+    if not submission.get("bot"):
+        findings += review_submission(added, body, submission["author"])
+    stated = bool(STATED.search(TEMPLATE_LABEL.sub("Affiliation", COMMENT.sub("", body))))
+    # Submission-wide findings are attached to the first new entry but apply to all of them.
+    shared = {finding.rule for finding in findings if finding.rule in {"affiliation", "monetization"}}
+    master = Corpus(dict(name=entry.name, url=entry.url, text=entry.text, where=f"line {entry.line}")
+                    for entry in base)
+    pulls = None if rivals is None else Corpus(rivals)
+    items = []
+    for change in changes:
+        entry, old = change.entry, change.old
+        rules = {finding.rule for finding in findings if finding.line == entry.line and change.kind != "removed"}
+        rules |= shared if change.kind == "added" else set()
+        own = {identity(entry.url)} | ({identity(old.url)} if old else set())
+        items.append({
+            "change": change.kind, "name": entry.name, "url": entry.url, "line": entry.line,
+            "section": entry.section, "text": entry.text,
+            "was": {"text": old.text, "section": old.section, "line": old.line} if old else None,
+            "kind": kind_of(entry.section, entry.name, entry.url),
+            "closest": None if change.kind in {"moved", "removed"} else {
+                "master": master.closest(entry.text, lambda item: identity(item["url"]) in own),
+                "pulls": pulls and pulls.closest(entry.text, lambda item: False),
+            },
+            "checks": entry_checks(change, rules, stated, links,
+                                   inspect(entry) if inspect and change.kind not in {"moved", "removed"} else {},
+                                   conflict),
+        })
+    if files := file_item(diff):
+        items.append(files)
+    record = {
+        "schema": SCHEMA, "checklist": CHECKLIST,
+        **{key: submission.get(key) for key in ("number", "title", "url", "author", "draft")},
+        "revision": {key: submission.get(key) for key in ("base", "head", "merge")},
+        "merge": "conflict" if conflict else "clean",
+        "items": items, "findings": [finding._asdict() for finding in findings],
+        "links": links, "gaps": [],
+    }
+    if conflict:
+        record["gaps"].append("The branch conflicts with master, so only the proposed change was read.")
+    elif not items:
+        record["gaps"].append("Merging this changes nothing.")
+    if rivals is None:
+        record["gaps"].append("Other open pull requests were not compared.")
+    if links is None:
+        record["gaps"].append("No link check result was available.")
+    record["next"] = next_step(record, links)
+    return record
+
+
+def summarize(record):
+    """Render a record for the job summary, using submitted text only as inert code spans."""
+    counts = Counter(finding["rule"] for finding in record["findings"])
+    lines = [f"### Review checklist {record['checklist']}", "",
+             "Read by a script, not a reviewer. **unknown** means nobody has checked yet.", "",
+             f"**Next:** {record['next']['action']}", ""]
+    if record["draft"]:
+        lines += ["This pull request is a draft.", ""]
+    for item in record["items"]:
+        where = f" in {code_span(item['section'], 'its section')}, line {item['line']}" if item["line"] else ""
+        lines += [f"#### {item['change'].capitalize()}: {code_span(item['name'], 'entry')}{where}", "",
+                  "| Check | Status | Why |", "|---|---|---|"]
+        lines += [f"| {name} | {result['status']} | {result['reason']} |" for name, result in item["checks"].items()]
+        if item["closest"]:
+            near = ", ".join(f"{code_span(other['name'], 'entry')} ({other['where']})"
+                             for other in item["closest"]["master"])
+            lines += ["", f"Closest on master: {near or 'no match found'}."]
+        lines.append("")
+    if counts:
+        lines += ["Entry review prompts: " + ", ".join(f"{rule} {count}" for rule, count in sorted(counts.items()))
+                  + ". These are prompts for a reviewer, not failures.", ""]
+        lines += [f"- Line {finding['line']}, {finding['rule']}: {ADVICE[finding['rule']]}"
+                  for finding in record["findings"]] + [""]
+    else:
+        lines += ["Entry review prompts: none. That is not a recommendation.", ""]
+    lines += [f"- {gap}" for gap in record["gaps"]]
+    return "\n".join(lines) + "\n\n"
+
+
 def annotate(finding):
     def escape(value):
         return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        print(f"::notice file=README.md,line={finding.line},title=Review {finding.rule}::{escape(finding.message)}")
+        print(f"::notice file=README.md,line={finding['line']},title=Review {finding['rule']}::"
+              f"{escape(finding['message'])}")
     else:
-        print(f"README.md:{finding.line}: {finding.rule}: {finding.message}")
+        print(f"README.md:{finding['line']}: {finding['rule']}: {finding['message']}")
 
 
 def main():
@@ -177,20 +444,24 @@ def main():
     args = parser.parse_args()
     base, head = (subprocess.check_output(["git", "show", f"{ref}:README.md"], text=True)
                   for ref in (args.base, args.head))
+    diff = subprocess.check_output(["git", "diff", args.base, args.head, "--", ".", ":!README.md"], text=True)
     with open(args.event) as stream:
         pull_request = json.load(stream)["pull_request"]
-    added, findings = review_entries(base, head)
-    findings += review_submission(added, pull_request["body"] or "", pull_request["user"]["login"])
-    for finding in findings:
+    user = pull_request["user"]
+    outcome = {"success": "passed", "failure": "failed"}.get(os.environ.get("LINK_CHECK", ""))
+    record = assess({
+        "number": pull_request.get("number"), "title": pull_request.get("title"),
+        "url": pull_request.get("html_url"), "draft": pull_request.get("draft"),
+        "body": pull_request["body"], "author": user["login"], "bot": user.get("type") == "Bot",
+        "base": args.base, "head": pull_request.get("head", {}).get("sha"), "merge": args.head,
+    }, base, head, diff, links=outcome and {"status": outcome, "failures": [], "review": []})
+    for finding in record["findings"]:
         annotate(finding)
-    counts = Counter(finding.rule for finding in findings)
-    summary = "Entry review prompts: " + (
-        ", ".join(f"{rule} {count}" for rule, count in sorted(counts.items())) or "none")
-    print(summary)
+    summary = summarize(record)
+    print(f"{len(record['items'])} changes, {len(record['findings'])} prompts. Next: {record['next']['action']}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
-            # Rule names and counts only: submitted text stays out of rendered HTML.
-            stream.write(summary + ". These are prompts for a reviewer, not failures.\n\n")
+            stream.write(summary)
 
 
 if __name__ == "__main__":
