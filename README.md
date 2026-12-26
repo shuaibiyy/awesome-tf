@@ -347,6 +347,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-ucloud](https://github.com/ucloud/terraform-provider-ucloud) - Provider to manage UCloud resources.
 - [terraform-provider-underpass](https://github.com/GetUnderpass/terraform-provider-underpass) - Provider for the [Underpass](https://getunderpass.com/) mesh VPN: auth keys, access rules, settings, DNS and machines.
 - [terraform-provider-uptimerobot](https://github.com/louy/terraform-provider-uptimerobot) - Provider to manage uptimerobot resources. :skull:
+- [terraform-provider-upwatchly](https://github.com/upWatchly/terraform-provider-upwatchly) - Manage HTTP monitors, cron healthchecks, domain checks and server monitoring with [Upwatchly](https://upwatchly.com).
 - [terraform-provider-vaulted](https://github.com/sumup-oss/terraform-provider-vaulted) - Encrypted HashiCorp Vault secrets via Terraform that can be stored in SCM such as Git.
 - [terraform-provider-scp](https://github.com/splunk/terraform-provider-scp) - Provider for Splunk Cloud Platform.
 
