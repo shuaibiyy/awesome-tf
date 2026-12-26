@@ -320,6 +320,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-keycloak](https://github.com/keycloak/terraform-provider-keycloak) - Provider to manage the settings of your [Keycloak](https://www.keycloak.org/) identity provider server.
 - [terraform-provider-levelrail](https://github.com/glincker/terraform-provider-levelrail) - Terraform and OpenTofu provider for Levelrail, a self-hosted deployment platform.
 - [terraform-provider-linode](https://github.com/linode/terraform-provider-linode) - Provider for Linode.
+- [terraform-provider-neckrez](https://github.com/Sauberr/terraform-provider-neckrez) - Provider for [Neckrez](https://neckrez.tech): VPS, dedicated CPU, GPU and bare metal servers on several clouds, billed hourly from a prepaid crypto balance.
 - [terraform-provider-noderings](https://github.com/noderings/terraform-provider-noderings) - Provider for the [NodeRings](https://noderings.com) infrastructure marketplace.
 - [terraform-provider-nxip](https://github.com/uk-sw/terraform-provider-nxip) - Provider for [nxip](https://nx-ip.com), IPAM with pool-based CIDR allocation across cloud and on-premise. :heavy_dollar_sign:
 - [terraform-provider-odinex](https://github.com/odinex-cloud/terraform-provider-odinex) - Provider for [Odinex Cloud](https://odinex.cloud) servers, volumes, networks, firewalls and load balancers. :heavy_dollar_sign:
