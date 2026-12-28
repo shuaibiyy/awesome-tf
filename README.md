@@ -310,6 +310,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-ffxf](https://github.com/ffxfnet/terraform-provider-ffxf) - Provider for [FFxF](https://ffxf.net): VMs, private networks, firewalls and load balancers in Montréal, Canada. Terraform + OpenTofu.
 - [terraform-provider-github](https://github.com/integrations/terraform-provider-github) - Provider for GitHub.
 - [terraform-provider-gitlab](https://github.com/gitlabhq/terraform-provider-gitlab) - Provider for GitLab.
+- [terraform-provider-grades](https://github.com/smart-sites/terraform-provider-grades) - Provider for [Grades.com](https://www.grades.com) reviews: read businesses and review rating stats, manage webhook endpoints and review widgets across many locations.
 - [terraform-provider-graphql](https://github.com/sullivtr/terraform-provider-graphql) - Provider for GraphQL queries and mutations.
 - [terraform-provider-hcloud](https://github.com/hetznercloud/terraform-provider-hcloud) - Provider for Hetzner Cloud.
 - [terraform-provider-healthchecksio](https://github.com/kristofferahl/terraform-provider-healthchecksio) - Provider to manage healthchecks.io resources.
