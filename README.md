@@ -536,6 +536,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [tf-why](https://github.com/Raj-glitch-max/tf.why) - CLI tool that attributes Terraform drift to the AWS actor who caused it, via CloudTrail lookup.
 - [tfaction](https://github.com/suzuki-shunsuke/tfaction) - GitHub Actions collection for Opinionated Terraform Workflow
 - [tfautomv](https://github.com/busser/tfautomv) - Generate Terraform `moved` blocks automatically for painless refactoring
+- [tfchecklist](https://github.com/oreondev/terraform-production-checklist) - CLI and GitHub Action that check a Terraform or OpenTofu repository against a 36-item production checklist. It answers 23 items from files, such as state locking, pinned versions and secrets in tfvars, and prints the rest as questions.
 - [tfcmt](https://github.com/suzuki-shunsuke/tfcmt) - CLI to notify the result of plan and apply as Pull Request comment.
 - [tfedit](https://github.com/minamijoyo/tfedit) - A refactoring tool for Terraform.
 - [tfenv](https://github.com/tfutils/tfenv) - Terraform version manager inspired by rbenv.
