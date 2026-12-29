@@ -325,6 +325,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [terraform-provider-odinex](https://github.com/odinex-cloud/terraform-provider-odinex) - Provider for [Odinex Cloud](https://odinex.cloud) servers, volumes, networks, firewalls and load balancers. :heavy_dollar_sign:
 - [terraform-provider-openstack](https://github.com/terraform-provider-openstack/terraform-provider-openstack) - Plugin for OpenStack.
 - [terraform-provider-panos](https://github.com/PaloAltoNetworks/terraform-provider-panos) - Provider for [Palo Alto Networks next-generation firewalls](https://www.paloaltonetworks.com/network-security).
+- [terraform-provider-pathly](https://github.com/Pathlyhq/terraform-provider-pathly) - Provider for [Pathly](https://pathlyhq.com) website monitoring: HTTP checks, browser journeys, maintenance windows, webhooks and SLA targets as code.
 - [terraform-provider-phare](https://github.com/phare/terraform-provider-phare) -  Terraform provider for [Phare](https://phare.io).
 - [terraform-provider-phase](https://github.com/phasehq/terraform-provider-phase) - Provider for [Phase](https://phase.dev/), an open-source secrets manager.
 - [terraform-provider-planetscale](https://github.com/planetscale/terraform-provider-planetscale) -  Terraform provider for [PlanetScale](https://planetscale.com) (Vitess & Postgres).
