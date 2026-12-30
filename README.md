@@ -146,6 +146,7 @@ Mobile, desktop, and PWA apps for learning and working with Terraform on the go.
 - [How to Build an AWS Account Vending Machine](https://medium.com/@StackGuardian/how-to-build-an-aws-account-vending-machine-by-stackguardian-f2895e35a27b) - Automated, self-service AWS account lifecycle management using Terraform stacks orchestrated by StackGuardian, with SSM-based allocation, EventBridge cleanup triggers, and Tirith policy enforcement.
 - [Terraform for Indie Hackers: Just Enough Infrastructure as Code](https://hboon.com/terraform-for-indie-hackers-just-enough-infrastructure-as-code/) - Four-file setup for one Hetzner Cloud server with cloud-init, a cloud firewall and Cloudflare DNS records, with Kamal handling app deploys.
 - [Terraform moved blocks: refactor into a module and switch count to for_each without a destroy](https://runbook-lab.pages.dev/posts/terraform-moved-block-module-count-to-for-each/) - Plan output with and without moved blocks, run on Terraform 1.17.2 with the local provider.
+- [Terraform State File Locking: Fix Stuck Locks](https://devsaas.dev/blog/terraform-state-file-locking) - Diagnosing a stale DynamoDB lock left behind by a killed CI apply, how to confirm the lock is really stale, and the safe force-unlock steps.
 
 ### Multi-Environment Configuration
 
