@@ -610,6 +610,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 
 ## Boilerplates
 
+- [AWS AI SaaS Terraform Starter](https://github.com/gabhack/aws-ai-saas-terraform-starter) - Terraform starter for deploying a FastAPI Amazon Bedrock Converse service (prompt caching and guardrails) on AWS ECS Fargate ARM64 (Graviton) with immutable ECR, CloudWatch Infrequent Access logs, and GitHub Actions OIDC deployment.
 - [Cloud Reference Architectures](https://github.com/antoniopaya22/cloud-reference-architectures) - The same architecture problems solved on AWS, Azure, Google Cloud and on-premises. Ten of the 32 cases include Terraform for the three clouds, tested offline with `terraform test` and mock providers.
 - [Solo-Engineer Stack](https://github.com/sarmakska/terraform-stack) - Single Terraform repo wiring up Vercel + Supabase + Cloudflare + DigitalOcean as the indie-SaaS platform. One `terraform apply` provisions a Next.js project, a Supabase project with env vars piped to Vercel, a Cloudflare zone with R2 and Workers KV, and a DigitalOcean droplet with monitoring.
 - [Terraform Generator](https://github.com/sudokar/generator-tf-module) - Scaffolding for a new terraform module or project with support of test frameworks (terratest and kitchen-terraform)
