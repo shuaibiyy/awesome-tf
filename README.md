@@ -164,6 +164,7 @@ Mobile, desktop, and PWA apps for learning and working with Terraform on the go.
 
 - [AWS Lambda the Terraform Way](https://github.com/nsriram/lambda-the-terraform-way) - Understand AWS Lambda in-depth, beyond executing functions, using Terraform. Also includes guides for integration with S3, API Gateway, DynamoDB, Kinesis, SQS.
 - [Managing AWS Lambda Functions with Terraform](https://spacelift.io/blog/terraform-aws-lambda) - What is AWS Lambda used for and how to use Terraform to manage AWS Lambda functions?
+- [How to Schedule AWS Non-Production Resources Off-Hours with Native Tools](https://www.cloudforgeconsult.com/articles/schedule-aws-non-production-resources-off-hours) - Covers EventBridge Scheduler and Auto Scaling schedules with Terraform examples.
 
 ### Google Cloud
 
