@@ -428,6 +428,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [hclgrep](https://github.com/magodo/hclgrep) - Syntax based grep for HCL(v2).
 - [Hozo](https://github.com/unz47/hozo) - Browser-based AWS diagram editor that writes Terraform (awscc and aws providers), CloudFormation and CDK from the diagram. Generated code is checked with `terraform validate` in CI.
 - [hq](https://github.com/miller-time/hq) - command-line HCL processor
+- [iam-mantis](https://github.com/HaeDalWang/iam-mantis) - Reads a Terraform plan and shows what its AWS IAM and resource policy changes newly allow, with example requests, accounting for conditions and Deny statements. Runs offline as a CLI or GitHub Action.
 - [iam-policy-json-to-terraform](https://github.com/flosell/iam-policy-json-to-terraform) - Small tool to convert an IAM Policy in JSON format into a Terraform aws_iam_policy_document
 - [Infracost](https://github.com/infracost/infracost) - Cloud cost estimates for Terraform in your CLI and pull requests.
 - [InfraForge Terraform plan check](https://infraforge.agency/tools/terraform-plan-check/) - Free browser-based check of a terraform plan or its JSON that lists the changes to read before applying: data-holding resources replaced or destroyed, resources destroyed because they left the code, and access opened to the internet.
