@@ -628,6 +628,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [Stategraph Orchestration](https://stategraph.com/product/orchestration) (formerly Terrateam) - Plans, approves and applies Terraform and OpenTofu changes from pull requests, on your own GitHub Actions or GitLab CI runners. [Open source](https://github.com/stategraph/stategraph).
 - [Nojam](https://nojam.io) - Self-hosted orchestrator that plans and applies Terraform and OpenTofu changes to HashiCorp Vault and OpenBao from pull requests. Applies only the approved plan, with a short-lived Vault credential for each job, holds destructive Vault changes for a person, and keeps a hash-chained audit log. Closed source; free Community edition. :heavy_dollar_sign:
 - [Stackorder](https://github.com/stackorder/stackorder) - Open-source Terraform and OpenTofu orchestrator on GitHub Actions that plans affected stacks on pull requests and applies them in dependency waves without storing state or cloud credentials on the server.
+- [Diffplane](https://github.com/diffplane/diffplane) - Self-hosted change approval for OpenTofu and Terraform on GitLab. Requires two approvers for the exact commit, checks OPA policy, runs the apply on ECS Fargate or EKS, and keeps a signed audit record.
 
 
 ## Managed Terraform Platforms :heavy_dollar_sign:
