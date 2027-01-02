@@ -408,6 +408,7 @@ For more Community Modules not listed here please see the [Terraform Module Regi
 - [CloudForge Terraform Validator](https://cloud4ge.com/tools/terraform-validator) - Browser-based HCL syntax and static checks with SARIF export, without initializing providers.
 - [Coder](https://coder.com/) - Coder provisions software development environments on your infrastructure via Terraform.
 - [Compass](https://github.com/beamreach-ai/compass) - Maps an AWS account to the Terraform state and module that manages each resource, and opens pull requests with generated configuration and import blocks for unmanaged or drifted resources. [Install guide](https://beamreach.ai/compass/install.html).
+- [Control Cloud](https://controlcloud.dev/en) - Maps multi-cloud and on-premises infrastructure, checks planned changes against live inventory, and exports Terraform files to run in your own pipeline. :heavy_dollar_sign:
 - [coretech/terrafile](https://github.com/coretech/terrafile) - Systematically manage external modules from Github for use in Terraform (written in Go). :skull:
 - [ctfkit](https://github.com/compliancetf/ctfkit) - Offline analyzer for Terraform and OpenTofu configuration, plans and module manifests. Writes SARIF findings. Needs no cloud credentials. Also available as a [GitHub Action](https://github.com/compliancetf/ctfkit-action).
 - [Cynative](https://github.com/cynative/cynative) - Open-source security agent framework for reviewing Terraform configurations and investigating live infrastructure through read-only cloud APIs.
